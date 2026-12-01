@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -133,6 +134,14 @@ func (a *API) oAuthCallback(ctx context.Context, r *http.Request, providerType s
 
 	userData, err := oauthProvider.GetUserData(ctx, token)
 	if err != nil {
+		// SdamEx fork: VK ID refuses a user younger than 14 by the VK birth
+		// date before anything is written (Положение 01, п. 9.6). 403 gives
+		// error=access_denied, and error_code reaches the redirect as is.
+		var ageErr *provider.VKAgeRestrictedError
+		if errors.As(err, &ageErr) {
+			a.signalVKAgeRestricted(ctx, r, db, ageErr)
+			return nil, apierrors.NewForbiddenError(apierrors.ErrorCodeSignupAgeRestricted, "Sign-in with VK ID is available from the age of 14")
+		}
 		return nil, apierrors.NewInternalServerError("Error getting user profile from external provider").WithInternalError(err)
 	}
 

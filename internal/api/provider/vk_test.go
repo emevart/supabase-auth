@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/fatih/structs"
 	"github.com/stretchr/testify/require"
@@ -674,4 +676,63 @@ func TestVKTokensClearedAfterUserInfo(t *testing.T) {
 		require.Empty(t, tok.AccessToken)
 		require.Empty(t, tok.RefreshToken)
 	})
+}
+
+func TestVKUnderMinAge(t *testing.T) {
+	// 02.12.2026 10:00 MSK
+	now := time.Date(2026, 12, 2, 7, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name     string
+		birthday interface{}
+		now      time.Time
+		want     bool
+	}{
+		{"adult", "01.01.2000", now, false},
+		{"turns 14 today", "02.12.2012", now, false},
+		{"turns 14 tomorrow", "03.12.2012", now, true},
+		{"ten years old", "15.05.2016", now, true},
+		{"single digits", "3.12.2012", now, true},
+		{"no year", "03.12", now, false},
+		{"empty", "", now, false},
+		{"absent", nil, now, false},
+		{"number", json.Number("20121203"), now, false},
+		{"not a date", "31.04.2015", now, false},
+		{"garbage", "3.dec.2012", now, false},
+		{"year too old", "01.01.1800", now, false},
+		{"MSK midnight already 14", "02.12.2012", time.Date(2026, 12, 1, 21, 30, 0, 0, time.UTC), false},
+		{"MSK before midnight not yet 14", "02.12.2012", time.Date(2026, 12, 1, 20, 30, 0, 0, time.UTC), true},
+		{"29.02 not yet 14 on 28.02", "29.02.2012", time.Date(2026, 2, 28, 9, 0, 0, 0, time.UTC), true},
+		{"29.02 is 14 on 01.03", "29.02.2012", time.Date(2026, 3, 1, 9, 0, 0, 0, time.UTC), false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			require.Equal(t, c.want, vkUnderMinAge(c.birthday, c.now))
+		})
+	}
+}
+
+func TestVKGetUserDataUnderMinAge(t *testing.T) {
+	m, server := newVKMock(t)
+	p := newTestVKProvider(t, server.URL, true)
+	tok, err := vkExchange(t, p)
+	require.NoError(t, err)
+
+	birthday := vkNow().AddDate(-10, 0, 0).Format("02.01.2006")
+	m.set(func(m *vkMock) {
+		m.profileBody = strings.Replace(vkProfileBody(vkTestUserID, "ivan@example.com"), `"birthday":"01.01.2000"`, `"birthday":"`+birthday+`"`, 1)
+	})
+
+	data, err := p.GetUserData(context.Background(), tok)
+	require.Nil(t, data)
+	var ageErr *VKAgeRestrictedError
+	require.ErrorAs(t, err, &ageErr)
+	require.Equal(t, "ivan@example.com", ageErr.Email)
+	require.Equal(t, vkTestUserID, ageErr.Subject)
+	// The error text is logged by callers: no e-mail, no VK id, no date.
+	require.NotContains(t, err.Error(), "ivan@example.com")
+	require.NotContains(t, err.Error(), vkTestUserID)
+	require.NotContains(t, err.Error(), birthday)
+	// The VK token is cleared on the refusal too.
+	require.Empty(t, tok.AccessToken)
+	require.Empty(t, tok.RefreshToken)
 }

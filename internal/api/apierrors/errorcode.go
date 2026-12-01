@@ -92,6 +92,10 @@ const (
 	ErrorCodeMFAWebAuthnEnrollDisabled         ErrorCode = "mfa_webauthn_enroll_not_enabled"
 	ErrorCodeMFAWebAuthnVerifyDisabled         ErrorCode = "mfa_webauthn_verify_not_enabled"
 	ErrorCodeMFAVerifiedFactorExists           ErrorCode = "mfa_verified_factor_exists"
+
+	// SdamEx fork: VK ID sign-in refused because the VK birth date says the
+	// user is younger than 14 (provider.VKMinAge).
+	ErrorCodeSignupAgeRestricted ErrorCode = "signup_age_restricted"
 	//#nosec G101 -- Not a secret value.
 	ErrorCodeInvalidCredentials                     ErrorCode = "invalid_credentials"
 	ErrorCodeEmailAddressNotAuthorized              ErrorCode = "email_address_not_authorized"

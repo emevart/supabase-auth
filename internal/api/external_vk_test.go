@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/gofrs/uuid"
@@ -520,4 +521,105 @@ func (ts *ExternalTestSuite) TestSignupExternalVK_Disabled() {
 
 	w := performVKAuthorizationRequest(ts, "")
 	ts.Equal(http.StatusBadRequest, w.Code)
+}
+
+// vkProfileUnder14 is vkProfile with the birthday of a ten-year-old.
+func vkProfileUnder14() (profile string, birthday string) {
+	birthday = time.Now().AddDate(-10, 0, 0).Format("02.01.2006")
+	return strings.Replace(vkProfile, `"birthday":"01.01.2000"`, `"birthday":"`+birthday+`"`, 1), birthday
+}
+
+func (ts *ExternalTestSuite) vkAgeSignals() []*models.AuditLogEntry {
+	logs, err := models.FindAuditLogEntries(ts.API.db, []string{"action"}, string(models.VKAgeRestrictedAction), nil)
+	ts.Require().NoError(err)
+	return logs
+}
+
+func (ts *ExternalTestSuite) assertVKAgeRestricted(u *url.URL, tokenCount, userCount int) {
+	ts.Equal("signup_age_restricted", u.Query().Get("error_code"))
+	ts.Equal("access_denied", u.Query().Get("error"))
+	f, err := url.ParseQuery(u.Fragment)
+	ts.Require().NoError(err)
+	ts.Empty(f.Get("access_token"))
+	ts.Empty(f.Get("refresh_token"))
+	// the code was exchanged and the profile read, nothing else
+	ts.Equal(1, tokenCount)
+	ts.Equal(1, userCount)
+	ts.assertNoVKIdentity()
+}
+
+func (ts *ExternalTestSuite) TestSignupExternalVK_Under14Rejected() {
+	ts.setupVK(true)
+	profile, _ := vkProfileUnder14()
+	tokenCount, userCount := 0, 0
+	code := "authcode"
+	server := VKTestSignupSetup(ts, &tokenCount, &userCount, code, profile)
+	defer server.Close()
+
+	u := performVKAuthorization(ts, code, vkTestDevice, "")
+	ts.assertVKAgeRestricted(u, tokenCount, userCount)
+
+	_, err := models.FindUserByEmailAndAudience(ts.API.db, "vk@example.com", ts.Config.JWT.Aud)
+	ts.True(models.IsNotFoundError(err), "no account may be created")
+	// no account to report: nothing is recorded
+	ts.Empty(ts.vkAgeSignals())
+}
+
+func (ts *ExternalTestSuite) TestSignupExternalVK_Under14ExistingEmailSignalled() {
+	ts.setupVK(true)
+	existing, err := models.NewUser("", "vk@example.com", "test", ts.Config.JWT.Aud, nil)
+	ts.Require().NoError(err)
+	ts.Require().NoError(ts.API.db.Create(existing))
+	ts.Require().NoError(existing.Confirm(ts.API.db))
+
+	profile, birthday := vkProfileUnder14()
+	tokenCount, userCount := 0, 0
+	code := "authcode"
+	server := VKTestSignupSetup(ts, &tokenCount, &userCount, code, profile)
+	defer server.Close()
+
+	u := performVKAuthorization(ts, code, vkTestDevice, "")
+	ts.assertVKAgeRestricted(u, tokenCount, userCount)
+
+	signals := ts.vkAgeSignals()
+	ts.Require().Len(signals, 1)
+	ts.Equal(existing.ID.String(), signals[0].Payload["actor_id"])
+	raw, err := json.Marshal(signals[0].Payload)
+	ts.Require().NoError(err)
+	// no birth date, no VK user id in the record
+	ts.NotContains(string(raw), birthday)
+	ts.NotContains(string(raw), `"123"`)
+	traits, ok := signals[0].Payload["traits"].(map[string]interface{})
+	ts.Require().True(ok, "traits expected")
+	ts.Equal(map[string]interface{}{"provider": "vk", "source": "vk_birthdate"}, traits)
+}
+
+func (ts *ExternalTestSuite) TestSignupExternalVK_Under14LinkedAccountSignalled() {
+	ts.setupVK(true)
+	// first sign-in as an adult links the VK profile
+	tokenCount, userCount := 0, 0
+	code := "authcode"
+	server := VKTestSignupSetup(ts, &tokenCount, &userCount, code, vkProfile)
+	u := performVKAuthorization(ts, code, vkTestDevice, "")
+	assertAuthorizationSuccess(ts, u, tokenCount, userCount, "vk@example.com", "Ivan Testov", "123", vkTestAvatar)
+	server.Close()
+	identity := ts.assertVKIdentityWithoutSensitiveData()
+
+	// later VK reports a birth date under 14 and another e-mail: the linked
+	// account is found by the VK profile, not by the e-mail
+	profile, _ := vkProfileUnder14()
+	profile = strings.Replace(profile, `"email":"vk@example.com"`, `"email":"vk-other@example.com"`, 1)
+	tokenCount, userCount = 0, 0
+	server = VKTestSignupSetup(ts, &tokenCount, &userCount, code, profile)
+	defer server.Close()
+
+	u = performVKAuthorization(ts, code, vkTestDevice, "")
+	ts.Equal("signup_age_restricted", u.Query().Get("error_code"))
+	f, err := url.ParseQuery(u.Fragment)
+	ts.Require().NoError(err)
+	ts.Empty(f.Get("access_token"))
+
+	signals := ts.vkAgeSignals()
+	ts.Require().Len(signals, 1)
+	ts.Equal(identity.UserID.String(), signals[0].Payload["actor_id"])
 }

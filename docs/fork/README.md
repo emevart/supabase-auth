@@ -37,7 +37,10 @@ merge base (без docs и agent-правил):
   configuration (`VK`, `VKTrustEmail`) и settings; снятие обёртки `state` в
   `loadExternalState` (`external.go`); ветка `device_id`/`state` в
   `oAuthCallback` (`external_oauth.go`); тесты `provider/vk_test.go`,
-  `external_vk_test.go`; блок `GOTRUE_EXTERNAL_VK_*` в `hack/test.env`.
+  `external_vk_test.go`; блок `GOTRUE_EXTERNAL_VK_*` в `hack/test.env`;
+  отказ младше 14 (PR-3б, первый шаг): ветка `VKAgeRestrictedError` в
+  `oAuthCallback`, `internal/api/external_vk.go` (сигнал оператору), код ошибки
+  `signup_age_restricted` и действие аудита `vk_age_restricted`.
 
 ## Контракт SdamEx
 
@@ -110,7 +113,19 @@ VK ID:
   перед переключением на `true` таких пользователей чистят.
 - `user_id` VK (число или строка из цифр) — subject identity, сверяется с
   `user_id` ответа токена. Пол, дата рождения и телефон из VK в `Claims`
-  (`identity_data`, `user_metadata`) не попадают до правки Политики (PR-3б).
+  (`identity_data`, `user_metadata`) не попадают: запись пола и даты — второй шаг
+  PR-3б спеки, после Политики на prod.
+- Возраст (PR-3б, первый шаг; Положение 01 SdamEx, п. 9.6): дата рождения из
+  `user_info` (`DD.MM.YYYY`) читается только в памяти. Если по ней пользователю
+  меньше 14 лет по календарю МСК, `GetUserData` возвращает
+  `VKAgeRestrictedError`, callback отвечает 403 `signup_age_restricted`
+  (`error=access_denied`): ни пользователь, ни identity, ни связка не создаются,
+  токен VK уже обнулён. Дата без года, пустая или неразобранная о возрасте не
+  говорит — вход идёт как обычно. Если у отказанного уже есть аккаунт (identity
+  `vk` с тем же `user_id`, иначе пользователь с той же почтой), в
+  `auth.audit_log_entries` пишется `vk_age_restricted` с этим аккаунтом в роли
+  actor и `traits` `{provider, source}` — сигнал оператору; даты и `user_id` VK
+  в записи нет. Сбой записи сигнала логируется с id аккаунта и отказ не меняет.
 - Токены VK: refresh и id token провайдер отбрасывает, access token обнуляет
   после `user_info`, поэтому в `flow_state` и ответ `/token` они не попадают
   (в отличие от Yandex).
