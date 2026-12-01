@@ -698,6 +698,10 @@ func TestVKUnderMinAge(t *testing.T) {
 		{"number", json.Number("20121203"), now, false},
 		{"not a date", "31.04.2015", now, false},
 		{"garbage", "3.dec.2012", now, false},
+		{"signed year", "01.01.+2016", now, false},
+		{"five digit year", "01.01.20160", now, false},
+		{"three part day", "003.12.2012", now, false},
+		{"surrounding spaces", " 03.12.2012 ", now, true},
 		{"year too old", "01.01.1800", now, false},
 		{"MSK midnight already 14", "02.12.2012", time.Date(2026, 12, 1, 21, 30, 0, 0, time.UTC), false},
 		{"MSK before midnight not yet 14", "02.12.2012", time.Date(2026, 12, 1, 20, 30, 0, 0, time.UTC), true},
@@ -727,6 +731,7 @@ func TestVKGetUserDataUnderMinAge(t *testing.T) {
 	var ageErr *VKAgeRestrictedError
 	require.ErrorAs(t, err, &ageErr)
 	require.Equal(t, "ivan@example.com", ageErr.Email)
+	require.True(t, ageErr.EmailVerified)
 	require.Equal(t, vkTestUserID, ageErr.Subject)
 	// The error text is logged by callers: no e-mail, no VK id, no date.
 	require.NotContains(t, err.Error(), "ivan@example.com")

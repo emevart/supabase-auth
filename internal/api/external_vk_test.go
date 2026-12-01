@@ -591,7 +591,55 @@ func (ts *ExternalTestSuite) TestSignupExternalVK_Under14ExistingEmailSignalled(
 	ts.NotContains(string(raw), `"123"`)
 	traits, ok := signals[0].Payload["traits"].(map[string]interface{})
 	ts.Require().True(ok, "traits expected")
-	ts.Equal(map[string]interface{}{"provider": "vk", "source": "vk_birthdate"}, traits)
+	ts.Equal(map[string]interface{}{"provider": "vk", "source": "vk_birthdate", "match": "email_verified"}, traits)
+	// the account e-mail is not stored next to the signal
+	ts.NotContains(string(raw), "vk@example.com")
+	ts.NotContains(signals[0].Payload, "actor_username")
+}
+
+func (ts *ExternalTestSuite) TestSignupExternalVK_Under14UnverifiedEmailMatchMarked() {
+	// trust_email off: VK may not have confirmed the address, so the e-mail
+	// match is marked as weak for the operator
+	ts.setupVK(false)
+	existing, err := models.NewUser("", "vk@example.com", "test", ts.Config.JWT.Aud, nil)
+	ts.Require().NoError(err)
+	ts.Require().NoError(ts.API.db.Create(existing))
+	ts.Require().NoError(existing.Confirm(ts.API.db))
+
+	profile, _ := vkProfileUnder14()
+	tokenCount, userCount := 0, 0
+	code := "authcode"
+	server := VKTestSignupSetup(ts, &tokenCount, &userCount, code, profile)
+	defer server.Close()
+
+	u := performVKAuthorization(ts, code, vkTestDevice, "")
+	ts.assertVKAgeRestricted(u, tokenCount, userCount)
+
+	signals := ts.vkAgeSignals()
+	ts.Require().Len(signals, 1)
+	ts.Equal(existing.ID.String(), signals[0].Payload["actor_id"])
+	traits, ok := signals[0].Payload["traits"].(map[string]interface{})
+	ts.Require().True(ok, "traits expected")
+	ts.Equal("email_unverified", traits["match"])
+}
+
+func (ts *ExternalTestSuite) TestSignupExternalVK_Under14PKCERejected() {
+	ts.setupVK(true)
+	profile, _ := vkProfileUnder14()
+	tokenCount, userCount := 0, 0
+	code := "authcode"
+	server := VKTestSignupSetup(ts, &tokenCount, &userCount, code, profile)
+	defer server.Close()
+
+	hashed := sha256.Sum256([]byte("testtesttesttesttesttesttesttesttesttesttesttesttesttest"))
+	codeChallenge := base64.RawURLEncoding.EncodeToString(hashed[:])
+
+	u := performVKAuthorization(ts, code, vkTestDevice, "&code_challenge="+codeChallenge+"&code_challenge_method=s256")
+	ts.assertVKAgeRestricted(u, tokenCount, userCount)
+	// no auth code for /token?grant_type=pkce
+	ts.Empty(u.Query().Get("code"))
+	_, err := models.FindUserByEmailAndAudience(ts.API.db, "vk@example.com", ts.Config.JWT.Aud)
+	ts.True(models.IsNotFoundError(err), "no account may be created")
 }
 
 func (ts *ExternalTestSuite) TestSignupExternalVK_Under14LinkedAccountSignalled() {
@@ -622,4 +670,7 @@ func (ts *ExternalTestSuite) TestSignupExternalVK_Under14LinkedAccountSignalled(
 	signals := ts.vkAgeSignals()
 	ts.Require().Len(signals, 1)
 	ts.Equal(identity.UserID.String(), signals[0].Payload["actor_id"])
+	traits, ok := signals[0].Payload["traits"].(map[string]interface{})
+	ts.Require().True(ok, "traits expected")
+	ts.Equal("vk_identity", traits["match"])
 }

@@ -39,7 +39,8 @@ merge base (без docs и agent-правил):
   `oAuthCallback` (`external_oauth.go`); тесты `provider/vk_test.go`,
   `external_vk_test.go`; блок `GOTRUE_EXTERNAL_VK_*` в `hack/test.env`;
   отказ младше 14 (PR-3б, первый шаг): ветка `VKAgeRestrictedError` в
-  `oAuthCallback`, `internal/api/external_vk.go` (сигнал оператору), код ошибки
+  `oAuthCallback`, `internal/api/external_vk.go` и
+  `internal/models/audit_log_entry_vk.go` (сигнал оператору), код ошибки
   `signup_age_restricted` и действие аудита `vk_age_restricted`.
 
 ## Контракт SdamEx
@@ -119,13 +120,22 @@ VK ID:
   `user_info` (`DD.MM.YYYY`) читается только в памяти. Если по ней пользователю
   меньше 14 лет по календарю МСК, `GetUserData` возвращает
   `VKAgeRestrictedError`, callback отвечает 403 `signup_age_restricted`
-  (`error=access_denied`): ни пользователь, ни identity, ни связка не создаются,
-  токен VK уже обнулён. Дата без года, пустая или неразобранная о возрасте не
-  говорит — вход идёт как обычно. Если у отказанного уже есть аккаунт (identity
-  `vk` с тем же `user_id`, иначе пользователь с той же почтой), в
-  `auth.audit_log_entries` пишется `vk_age_restricted` с этим аккаунтом в роли
-  actor и `traits` `{provider, source}` — сигнал оператору; даты и `user_id` VK
-  в записи нет. Сбой записи сигнала логируется с id аккаунта и отказ не меняет.
+  (`error=access_denied`): ни пользователь, ни identity, ни связка, ни
+  `user_metadata` не меняются, auth code для PKCE не выдаётся, токен VK уже
+  обнулён. Служебное состояние входа (`oauth_client_states`, `flow_state`)
+  создаётся и расходуется как при любом входе. Дата не строго `D.M.YYYY`
+  (без года, пустая, со знаком, с пятизначным годом) о возрасте не говорит —
+  вход идёт как обычно.
+- Сигнал оператору: если у отказанного уже есть аккаунт (identity `vk` с тем же
+  `user_id`, иначе не-SSO пользователь с той же почтой; SSO в SdamEx нет),
+  `models.NewVKAgeRestrictedSignal` пишет в `auth.audit_log_entries` строку
+  `vk_age_restricted`: `actor_id`, `traits` `{provider, source, match}`. `match` —
+  `vk_identity`, `email_verified` или `email_unverified` (при `TRUST_EMAIL=false`
+  совпадение по почте слабое: VK мог не подтвердить чужой адрес). В отличие от
+  `NewAuditLogEntry` нет `actor_username`/`actor_name`, ничего не уходит в лог
+  запроса, и строка пишется независимо от `AUDIT_LOG_DISABLE_POSTGRES` — это
+  запись для оператора, а не необязательный аудит. Даты и `user_id` VK в записи
+  нет. Сбой записи логируется с id аккаунта и отказ не меняет.
 - Токены VK: refresh и id token провайдер отбрасывает, access token обнуляет
   после `user_info`, поэтому в `flow_state` и ответ `/token` они не попадают
   (в отличие от Yandex).

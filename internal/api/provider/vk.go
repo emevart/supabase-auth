@@ -92,6 +92,9 @@ var vkAgeZone = time.FixedZone("MSK", 3*60*60)
 // vkNow is replaced in tests.
 var vkNow = time.Now
 
+// vkBirthdayFormat is VK's "D.M.YYYY" with one or two digit day and month.
+var vkBirthdayFormat = regexp.MustCompile(`^([0-9]{1,2})\.([0-9]{1,2})\.([0-9]{4})$`)
+
 // VKAgeRestrictedError is returned by VKProvider.GetUserData when the VK
 // birth date says the user is younger than VKMinAge. Email is the user_info
 // e-mail; the callback uses it only to find an existing account and leave a
@@ -99,6 +102,9 @@ var vkNow = time.Now
 // so the error is safe to log.
 type VKAgeRestrictedError struct {
 	Email string
+	// EmailVerified is the provider's trust_email: false means the e-mail
+	// match is a weak signal (VK may not have confirmed the address).
+	EmailVerified bool
 	// Subject is the VK user_id: it finds an account already linked to this
 	// VK profile when the e-mail differs. Never logged.
 	Subject string
@@ -118,14 +124,14 @@ func vkUnderMinAge(birthday interface{}, now time.Time) bool {
 	if !ok {
 		return false
 	}
-	parts := strings.Split(strings.TrimSpace(s), ".")
-	if len(parts) != 3 {
+	parts := vkBirthdayFormat.FindStringSubmatch(strings.TrimSpace(s))
+	if parts == nil {
 		return false
 	}
-	day, errD := strconv.Atoi(parts[0])
-	month, errM := strconv.Atoi(parts[1])
-	year, errY := strconv.Atoi(parts[2])
-	if errD != nil || errM != nil || errY != nil || year < 1900 || month < 1 || month > 12 || day < 1 || day > 31 {
+	day, _ := strconv.Atoi(parts[1])
+	month, _ := strconv.Atoi(parts[2])
+	year, _ := strconv.Atoi(parts[3])
+	if year < 1900 || month < 1 || month > 12 || day < 1 || day > 31 {
 		return false
 	}
 	born := time.Date(year, time.Month(month), day, 0, 0, 0, 0, vkAgeZone)
@@ -304,7 +310,7 @@ func (p *VKProvider) GetUserData(ctx context.Context, tok *oauth2.Token) (*UserP
 	if vkUnderMinAge(u.Birthday, vkNow()) {
 		// Rejected before Claims exist: nothing from this profile is written,
 		// the birth date is not kept, the VK token is already cleared above.
-		return nil, &VKAgeRestrictedError{Email: email, Subject: userID}
+		return nil, &VKAgeRestrictedError{Email: email, EmailVerified: p.trustEmail, Subject: userID}
 	}
 	name := strings.TrimSpace(u.FirstName + " " + u.LastName)
 
