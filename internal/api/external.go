@@ -537,6 +537,10 @@ func (a *API) loadExternalState(ctx context.Context, r *http.Request, db *storag
 	if state == "" {
 		return ctx, apierrors.NewBadRequestError(apierrors.ErrorCodeBadOAuthCallback, "OAuth state parameter missing")
 	}
+	// SdamEx fork: VK ID accepts state only from [A-Za-z0-9_-], so the VK
+	// provider sends the signed JWT base64url-wrapped. Unwrap it here; the
+	// signature, expiry and claims are verified below exactly as before.
+	state, vkWrappedState := provider.UnwrapVKState(state)
 	config := a.config
 	claims := ExternalProviderClaims{}
 	p := jwt.NewParser(jwt.WithValidMethods(config.JWT.ValidMethods))
@@ -569,6 +573,10 @@ func (a *API) loadExternalState(ctx context.Context, r *http.Request, db *storag
 	}
 	if claims.Provider == "" {
 		return ctx, apierrors.NewBadRequestError(apierrors.ErrorCodeBadOAuthState, "OAuth callback with invalid state (missing provider)")
+	}
+	if vkWrappedState && claims.Provider != "vk" {
+		// only the VK provider wraps its state; other providers keep the plain JWT
+		return ctx, apierrors.NewBadRequestError(apierrors.ErrorCodeBadOAuthState, "OAuth callback with invalid state")
 	}
 	if claims.InviteToken != "" {
 		ctx = withInviteToken(ctx, claims.InviteToken)
@@ -683,6 +691,9 @@ func (a *API) Provider(ctx context.Context, name string, scopes string) (provide
 	case "vercel_marketplace":
 		pConfig = config.External.VercelMarketplace
 		p, err = provider.NewVercelMarketplaceProvider(ctx, pConfig, scopes)
+	case "vk":
+		pConfig = config.External.VK
+		p, err = provider.NewVKProvider(pConfig, config.External.VKTrustEmail)
 	case "workos":
 		pConfig = config.External.WorkOS
 		p, err = provider.NewWorkOSProvider(pConfig)

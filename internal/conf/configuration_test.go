@@ -1253,6 +1253,35 @@ func TestLoading(t *testing.T) {
 	}
 }
 
+func TestVKProviderEnvironment(t *testing.T) {
+	t.Setenv("GOTRUE_SITE_URL", "http://localhost:8080")
+	t.Setenv("GOTRUE_DB_DRIVER", "postgres")
+	t.Setenv("GOTRUE_DB_DATABASE_URL", "fake")
+	t.Setenv("GOTRUE_JWT_SECRET", "secret")
+	t.Setenv("API_EXTERNAL_URL", "http://localhost:9999")
+	t.Setenv("GOTRUE_EXTERNAL_VK_ENABLED", "true")
+	t.Setenv("GOTRUE_EXTERNAL_VK_CLIENT_ID", "testclientid")
+	t.Setenv("GOTRUE_EXTERNAL_VK_SECRET", "testsecret")
+	t.Setenv("GOTRUE_EXTERNAL_VK_REDIRECT_URI", "https://auth.example.com/callback")
+	t.Setenv("GOTRUE_EXTERNAL_VK_EMAIL_OPTIONAL", "false")
+
+	gc, err := LoadGlobalFromEnv()
+	require.NoError(t, err)
+	vk := gc.External.VK
+	require.True(t, vk.Enabled)
+	require.Equal(t, []string{"testclientid"}, vk.ClientID)
+	require.Equal(t, "testsecret", vk.Secret)
+	require.Equal(t, "https://auth.example.com/callback", vk.RedirectURI)
+	require.False(t, vk.EmailOptional)
+	require.NoError(t, vk.ValidateOAuth())
+	require.False(t, gc.External.VKTrustEmail, "GOTRUE_EXTERNAL_VK_TRUST_EMAIL defaults to false")
+
+	t.Setenv("GOTRUE_EXTERNAL_VK_TRUST_EMAIL", "true")
+	gc, err = LoadGlobalFromEnv()
+	require.NoError(t, err)
+	require.True(t, gc.External.VKTrustEmail)
+}
+
 func toPtr[T any](v T) *T {
 	return &(&([1]T{T(v)}))[0]
 }

@@ -116,6 +116,16 @@ func (a *API) oAuthCallback(ctx context.Context, r *http.Request, providerType s
 	if oauthClientState != nil {
 		tokenOpts = append(tokenOpts, oauth2.VerifierOption(*oauthClientState.CodeVerifier))
 	}
+	if vkProvider, ok := oauthProvider.(*provider.VKProvider); ok {
+		// SdamEx fork: VK ID needs device_id and state from the callback in
+		// the code exchange. A missing or malformed device_id is rejected here,
+		// before any request to VK. The values are never logged.
+		vkOpts, err := vkProvider.CallbackTokenOptions(rq)
+		if err != nil {
+			return nil, apierrors.NewBadRequestError(apierrors.ErrorCodeBadOAuthCallback, "OAuth callback with missing or invalid device_id or state").WithInternalError(err)
+		}
+		tokenOpts = append(tokenOpts, vkOpts...)
+	}
 	token, err := oauthProvider.GetOAuthToken(ctx, oauthCode, tokenOpts...)
 	if err != nil {
 		return nil, apierrors.NewInternalServerError("Unable to exchange external code: %s", oauthCode).WithInternalError(err)

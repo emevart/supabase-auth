@@ -441,6 +441,8 @@ type ProviderConfiguration struct {
 	Phone                   PhoneProviderConfiguration     `json:"phone"`
 	X                       OAuthProviderConfiguration     `json:"x" envconfig:"X"`
 	Yandex                  OAuthProviderConfiguration     `json:"yandex"`
+	VK                      OAuthProviderConfiguration     `json:"vk" envconfig:"VK"`
+	VKTrustEmail            bool                           `json:"vk_trust_email" split_words:"true"` // SdamEx fork: GOTRUE_EXTERNAL_VK_TRUST_EMAIL, default false
 	Zoom                    OAuthProviderConfiguration     `json:"zoom"`
 	IosBundleId             string                         `json:"ios_bundle_id" split_words:"true"`
 	RedirectURL             string                         `json:"redirect_url"`
