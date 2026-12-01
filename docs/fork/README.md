@@ -135,7 +135,11 @@ VK ID:
   `NewAuditLogEntry` нет `actor_username`/`actor_name`, ничего не уходит в лог
   запроса, и строка пишется независимо от `AUDIT_LOG_DISABLE_POSTGRES` — это
   запись для оператора, а не необязательный аудит. Даты и `user_id` VK в записи
-  нет. Сбой записи логируется с id аккаунта и отказ не меняет.
+  нет. Сбой записи логируется с id аккаунта и отказ не меняет. Цель ручной
+  привязки (`/user/identities/authorize`, `targetUser`) поиск не учитывает: в
+  SdamEx ручная привязка выключена (`GOTRUE_SECURITY_MANUAL_LINKING_ENABLED`
+  по умолчанию `false`, `FEATURE-FLAGS.md` монорепо — «не включать»); если её
+  включат, сигнал нужно дополнить этой целью с отдельным `match`.
 - Токены VK: refresh и id token провайдер отбрасывает, access token обнуляет
   после `user_info`, поэтому в `flow_state` и ответ `/token` они не попадают
   (в отличие от Yandex).
