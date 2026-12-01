@@ -28,6 +28,7 @@ type ProviderSettings struct {
 	Twitter        bool `json:"twitter"`
 	Email          bool `json:"email"`
 	Phone          bool `json:"phone"`
+	VK             bool `json:"vk"`
 	Yandex         bool `json:"yandex"`
 	Zoom           bool `json:"zoom"`
 }
@@ -71,6 +72,7 @@ func (a *API) Settings(w http.ResponseWriter, r *http.Request) error {
 			WorkOS:         config.External.WorkOS.Enabled,
 			Email:          config.External.Email.Enabled,
 			Phone:          config.External.Phone.Enabled,
+			VK:             config.External.VK.Enabled,
 			Yandex:         config.External.Yandex.Enabled,
 			Zoom:           config.External.Zoom.Enabled,
 		},

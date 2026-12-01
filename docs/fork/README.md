@@ -1,6 +1,6 @@
 # SdamEx fork: checkpoint и контракт потребителя
 
-Обновлено: 2026-09-09.
+Обновлено: 2026-12-01 (VK ID); checkpoint — 2026-09-09.
 
 Этот репозиторий сохраняет upstream [Supabase Auth](../../README.md) и содержит
 downstream patches, нужные SdamEx. Документ описывает проверенное состояние
@@ -26,11 +26,18 @@ workflows и CONTRIBUTING ориентированы на `master`. Интегр
 следует в `yandex`. Sync с `origin/master` — отдельная высокорисковая работа:
 нельзя rebase/merge вслепую из-за большого расхождения и auth/migration изменений.
 
-Downstream diff против merge base состоит из пяти файлов:
+Таблица выше — состояние, проверенное 2026-09-09. Downstream code delta против
+merge base (без docs и agent-правил):
 
 - новый `internal/api/provider/yandex.go`;
 - wiring `yandex` в external dispatch, configuration и settings;
-- Docker build argument `RELEASE_VERSION`, передаваемый в `make build`.
+- Docker build argument `RELEASE_VERSION`, передаваемый в `make build`;
+- VK ID (добавлен 2026-12 поверх checkpoint, новый checkpoint ещё не снят):
+  новый `internal/api/provider/vk.go`; wiring `vk` в external dispatch,
+  configuration (`VK`, `VKTrustEmail`) и settings; снятие обёртки `state` в
+  `loadExternalState` (`external.go`); ветка `device_id`/`state` в
+  `oAuthCallback` (`external_oauth.go`); тесты `provider/vk_test.go`,
+  `external_vk_test.go`; блок `GOTRUE_EXTERNAL_VK_*` в `hack/test.env`.
 
 ## Контракт SdamEx
 
@@ -43,6 +50,20 @@ Read-only проверка consumer repo подтверждает:
   и `REDIRECT_URI`; значения остаются вне этого репозитория;
 - callback должен точно совпадать с окружением, а доступность интерфейса SdamEx
   отдельно управляется consumer feature flag `yandex_oauth_enabled`.
+
+VK ID (`provider=vk`) — контракт из дизайна SdamEx
+`docs/superpowers/specs/2026-11-29-vk-id-auth-design.md` (монорепо); live-проверки
+ещё не было:
+
+- env `GOTRUE_EXTERNAL_VK_ENABLED`, `_CLIENT_ID` (ID приложения VK ID),
+  `_SECRET` (сервисный ключ доступа: уходит в обмен кода как `service_token`,
+  `client_secret` не отправляется), `_REDIRECT_URI`, `_EMAIL_OPTIONAL` (SdamEx:
+  `false`), `_URL` (только тесты) и `GOTRUE_EXTERNAL_VK_TRUST_EMAIL` (по умолчанию
+  `false`); значения остаются вне этого репозитория;
+- `/settings` отдаёт `external.vk`; consumer feature flag `vk_oauth_enabled` —
+  только интерфейс, выключить провайдер можно лишь env
+  `GOTRUE_EXTERNAL_VK_ENABLED=false` или откатом образа;
+- callback VK приходит на `/callback` GoTrue с `code`, `state` и `device_id`.
 
 Канонический rollout/image path остаётся в consumer runbook
 `docs/deployment/YANDEX-OAUTH-SETUP.md` репозитория SdamEx. Здесь не дублируются
@@ -65,6 +86,37 @@ version output или image layout требуют consumer review до инте�
   логировать, сохранять в evidence или передавать через issue.
 - Изменения sessions/refresh-token rotation способны массово разлогинить пользователей;
   они требуют отдельного rollout, rollback и consumer acceptance.
+
+VK ID:
+
+- OAuth 2.1, `RequiresPKCE() == true`: verifier хранится в `oauth_client_states`,
+  к VK уходит S256 challenge. `state` — тот же подписанный JWT GoTrue в
+  base64url без padding (VK принимает только `[A-Za-z0-9_-]`). `loadExternalState`
+  снимает обёртку только со значения без точек, которое раскодируется в строку
+  ровно с двумя точками, и принимает такое значение только для provider `vk`;
+  подпись, срок и claims проверяются как раньше.
+- Адрес authorize собирается из белого списка: `response_type`, `client_id`,
+  `redirect_uri`, `scope=email`, `state`, `code_challenge`, `code_challenge_method`.
+  Параметры запроса `/authorize` (`scopes`, `scope`, `redirect_to`, `invite_token`,
+  `prompt` и прочие) к VK не уходят; область всегда `email`.
+- Обмен кода: `device_id` из callback обязателен (1–256 печатных ASCII), иначе
+  `bad_oauth_callback` до запроса в VK; в обмен уходят `code_verifier`,
+  `device_id`, `state`, `service_token`; `ip` не передаётся; `state` в ответе
+  VK, если он есть, должен совпасть с отправленным.
+- Почта: `Verified` = `GOTRUE_EXTERNAL_VK_TRUST_EMAIL`. `true` включает авто-связку
+  с существующим аккаунтом той же почты; включать только после подтверждения VK,
+  что `user_info.email` всегда подтверждён (спека, раздел 3.5). При `false` и
+  совпадении почты upstream сохраняет пользователя без почты с identity `vk` —
+  перед переключением на `true` таких пользователей чистят.
+- `user_id` VK (число или строка из цифр) — subject identity, сверяется с
+  `user_id` ответа токена. Пол, дата рождения и телефон из VK в `Claims`
+  (`identity_data`, `user_metadata`) не попадают до правки Политики (PR-3б).
+- Токены VK: refresh и id token провайдер отбрасывает, access token обнуляет
+  после `user_info`, поэтому в `flow_state` и ответ `/token` они не попадают
+  (в отличие от Yandex).
+- Провайдер не логирует `device_id`, токены и тела ответов VK; в его ошибках —
+  только HTTP-статус и код ошибки VK вида `[a-z0-9_]`. Upstream по-прежнему пишет
+  `code` в debug-лог и в текст ошибки обмена.
 
 ## Команды и их реальный эффект
 
