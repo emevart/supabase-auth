@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/supabase/auth/internal/conf"
 	"github.com/supabase/auth/internal/utilities"
@@ -65,15 +66,83 @@ type vkUserInfoResponse struct {
 	Error string  `json:"error"`
 }
 
-// vkUser lists only the fields GoTrue stores. Gender (sex), birth date and
-// phone are deliberately not decoded: they must not reach Claims until the
-// privacy policy covers them (spec PR-3b).
+// vkUser lists the fields GoTrue stores plus the birth date, which is read
+// only for the age check (vkUnderMinAge) and never reaches Claims. Gender
+// (sex) and phone are deliberately not decoded: they must not reach Claims
+// until the privacy policy covers storing them (spec PR-3b, second step).
 type vkUser struct {
 	UserID    interface{} `json:"user_id"`
 	FirstName string      `json:"first_name"`
 	LastName  string      `json:"last_name"`
 	Avatar    string      `json:"avatar"`
 	Email     string      `json:"email"`
+	// Birthday is interface{} so that an unexpected JSON type does not fail
+	// the whole user_info decode; only a "D.M.YYYY" string is evaluated.
+	Birthday interface{} `json:"birthday"`
+}
+
+// VKMinAge is the minimum age for VK ID sign-in without a parent's consent
+// (SdamEx Положение 01, п. 9.6; spec VK ID, section 5).
+const VKMinAge = 14
+
+// vkAgeZone is the calendar used for the age check: SdamEx serves Russia,
+// and a birthday starts at local midnight, not at UTC midnight.
+var vkAgeZone = time.FixedZone("MSK", 3*60*60)
+
+// vkNow is replaced in tests.
+var vkNow = time.Now
+
+// vkBirthdayFormat is VK's "D.M.YYYY" with one or two digit day and month.
+var vkBirthdayFormat = regexp.MustCompile(`^([0-9]{1,2})\.([0-9]{1,2})\.([0-9]{4})$`)
+
+// VKAgeRestrictedError is returned by VKProvider.GetUserData when the VK
+// birth date says the user is younger than VKMinAge. Email is the user_info
+// e-mail; the callback uses it only to find an existing account and leave a
+// signal for the operator. Error() carries neither the e-mail nor the date,
+// so the error is safe to log.
+type VKAgeRestrictedError struct {
+	Email string
+	// EmailVerified is the provider's trust_email: false means the e-mail
+	// match is a weak signal (VK may not have confirmed the address).
+	EmailVerified bool
+	// Subject is the VK user_id: it finds an account already linked to this
+	// VK profile when the e-mail differs. Never logged.
+	Subject string
+}
+
+func (e *VKAgeRestrictedError) Error() string {
+	return "vk: user is younger than the minimum age"
+}
+
+// vkUnderMinAge reports whether the VK birthday says the user is younger
+// than VKMinAge on the given day. VK sends "DD.MM.YYYY"; a date without a
+// year ("DD.MM", the year is hidden in VK), an empty value or anything that
+// does not parse says nothing about the age, and the self-confirmation rule
+// applies (Положение 01, п. 9.1).
+func vkUnderMinAge(birthday interface{}, now time.Time) bool {
+	s, ok := birthday.(string)
+	if !ok {
+		return false
+	}
+	parts := vkBirthdayFormat.FindStringSubmatch(strings.TrimSpace(s))
+	if parts == nil {
+		return false
+	}
+	day, _ := strconv.Atoi(parts[1])
+	month, _ := strconv.Atoi(parts[2])
+	year, _ := strconv.Atoi(parts[3])
+	if year < 1900 || month < 1 || month > 12 || day < 1 || day > 31 {
+		return false
+	}
+	born := time.Date(year, time.Month(month), day, 0, 0, 0, 0, vkAgeZone)
+	if born.Day() != day {
+		// 31.04 and the like: not a real date.
+		return false
+	}
+	today := now.In(vkAgeZone)
+	// A 29.02 birthday turns into 01.03 in non-leap years (AddDate
+	// normalises), which is the common legal reading.
+	return today.Before(born.AddDate(VKMinAge, 0, 0))
 }
 
 // NewVKProvider creates a VK ID provider. ext.Secret is the VK service token
@@ -238,6 +307,11 @@ func (p *VKProvider) GetUserData(ctx context.Context, tok *oauth2.Token) (*UserP
 	}
 
 	email := strings.TrimSpace(u.Email)
+	if vkUnderMinAge(u.Birthday, vkNow()) {
+		// Rejected before Claims exist: nothing from this profile is written,
+		// the birth date is not kept, the VK token is already cleared above.
+		return nil, &VKAgeRestrictedError{Email: email, EmailVerified: p.trustEmail, Subject: userID}
+	}
 	name := strings.TrimSpace(u.FirstName + " " + u.LastName)
 
 	data := &UserProvidedData{

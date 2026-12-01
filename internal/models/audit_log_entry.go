@@ -46,6 +46,11 @@ const (
 	MFACodeLoginAction              AuditAction = "mfa_code_login"
 	IdentityUnlinkAction            AuditAction = "identity_unlinked"
 
+	// SdamEx fork: VK ID refused an existing account because the VK birth
+	// date says its owner is younger than 14. A signal for the operator
+	// (Положение 01, п. 9.6); the date itself is not stored.
+	VKAgeRestrictedAction AuditAction = "vk_age_restricted"
+
 	account       auditLogType = "account"
 	team          auditLogType = "team"
 	token         auditLogType = "token"
@@ -77,6 +82,7 @@ var ActionLogTypeMap = map[AuditAction]auditLogType{
 	UpdateFactorAction:              factor,
 	MFACodeLoginAction:              factor,
 	DeleteRecoveryCodesAction:       recoveryCodes,
+	VKAgeRestrictedAction:           user,
 }
 
 // AuditLogEntry is the database model for audit log entries.
