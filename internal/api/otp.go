@@ -216,22 +216,37 @@ func (a *API) shouldCreateUser(r *http.Request, params *OtpParams) (bool, error)
 		ctx := r.Context()
 		aud := a.requestAud(ctx, r)
 		var err error
+		var user *models.User
 		if params.Email != "" {
 			params.Email, err = a.validateEmail(params.Email)
 			if err != nil {
 				return false, err
 			}
-			_, err = models.FindUserByEmailAndAudience(db, params.Email, aud)
+			user, err = models.FindUserByEmailAndAudience(db, params.Email, aud)
 		} else if params.Phone != "" {
 			params.Phone, err = validatePhone(params.Phone)
 			if err != nil {
 				return false, err
 			}
-			_, err = models.FindUserByPhoneAndAudience(db, params.Phone, aud)
+			user, err = models.FindUserByPhoneAndAudience(db, params.Phone, aud)
 		}
 
 		if err != nil && models.IsNotFoundError(err) {
 			return false, nil
+		}
+
+		// SdamEx: login-only OTP (create_user=false) must not complete someone
+		// else's unfinished signup. For an unconfirmed user the OTP path re-runs
+		// signup without touching the user and the verified code confirms the
+		// account while the password chosen by whoever created it stays valid.
+		// Answer exactly like for an unknown address so nothing is revealed.
+		if err == nil && user != nil {
+			if params.Email != "" && !user.IsConfirmed() {
+				return false, nil
+			}
+			if params.Email == "" && params.Phone != "" && !user.IsPhoneConfirmed() {
+				return false, nil
+			}
 		}
 	}
 	return true, nil
