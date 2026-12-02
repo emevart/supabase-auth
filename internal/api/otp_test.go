@@ -262,6 +262,68 @@ func (ts *OtpTestSuite) TestNoSignupsForOtp() {
 	})
 }
 
+// SdamEx: login-only OTP must not be sent to an unconfirmed account, and the
+// answer must be identical to the one for an unknown address.
+func (ts *OtpTestSuite) TestNoLoginOtpForUnconfirmedUser() {
+	ts.Config.SMTP.MaxFrequency = 0
+	userEmail := "unconfirmed@example.com"
+	u, err := models.NewUser("", userEmail, "password-set-by-someone-else", ts.Config.JWT.Aud, nil)
+	require.NoError(ts.T(), err)
+	require.NoError(ts.T(), ts.API.db.Create(u))
+	require.False(ts.T(), u.IsConfirmed())
+
+	var buffer bytes.Buffer
+	require.NoError(ts.T(), json.NewEncoder(&buffer).Encode(map[string]interface{}{
+		"email":       userEmail,
+		"create_user": false,
+	}))
+	req := httptest.NewRequest(http.MethodPost, "/otp", &buffer)
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	ts.API.handler.ServeHTTP(w, req)
+
+	require.Equal(ts.T(), http.StatusUnprocessableEntity, w.Code)
+	data := make(map[string]interface{})
+	require.NoError(ts.T(), json.NewDecoder(w.Body).Decode(&data))
+	assert.Equal(ts.T(), map[string]interface{}{
+		"code":       float64(http.StatusUnprocessableEntity),
+		"error_code": apierrors.ErrorCodeOTPDisabled,
+		"msg":        "Signups not allowed for otp",
+	}, data)
+
+	// No code was issued and the account stays unconfirmed.
+	user, err := models.FindUserByEmailAndAudience(ts.API.db, userEmail, ts.Config.JWT.Aud)
+	require.NoError(ts.T(), err)
+	require.Empty(ts.T(), user.ConfirmationToken)
+	require.Empty(ts.T(), user.RecoveryToken)
+	require.False(ts.T(), user.IsConfirmed())
+}
+
+// SdamEx: a confirmed account still gets the login code with create_user=false.
+func (ts *OtpTestSuite) TestLoginOtpForConfirmedUser() {
+	ts.Config.SMTP.MaxFrequency = 0
+	userEmail := "confirmed@example.com"
+	u, err := models.NewUser("", userEmail, "password", ts.Config.JWT.Aud, nil)
+	require.NoError(ts.T(), err)
+	require.NoError(ts.T(), ts.API.db.Create(u))
+	require.NoError(ts.T(), u.Confirm(ts.API.db))
+
+	var buffer bytes.Buffer
+	require.NoError(ts.T(), json.NewEncoder(&buffer).Encode(map[string]interface{}{
+		"email":       userEmail,
+		"create_user": false,
+	}))
+	req := httptest.NewRequest(http.MethodPost, "/otp", &buffer)
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	ts.API.handler.ServeHTTP(w, req)
+
+	require.Equal(ts.T(), http.StatusOK, w.Code)
+	user, err := models.FindUserByEmailAndAudience(ts.API.db, userEmail, ts.Config.JWT.Aud)
+	require.NoError(ts.T(), err)
+	require.NotEmpty(ts.T(), user.RecoveryToken)
+}
+
 func (ts *OtpTestSuite) TestSubsequentOtp() {
 	ts.Config.SMTP.MaxFrequency = 0
 	userEmail := "foo@example.com"
