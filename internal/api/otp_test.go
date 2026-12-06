@@ -367,12 +367,12 @@ func (ts *OtpTestSuite) TestSignupOtpClearsUnconfirmedPassword() {
 
 	for _, c := range cases {
 		ts.Run(c.desc, func() {
-			attackerPass := "attacker-pass-A1"
+			firstVal := "testing-first"
 
 			// 1. Unconfirmed signup with password A.
 			require.Equal(ts.T(), http.StatusOK, postJSON("/signup", map[string]interface{}{
 				"email":    c.email,
-				"password": attackerPass,
+				"password": firstVal,
 			}).Code)
 
 			// 2. Owner requests email OTP (create_user=true / default).
@@ -397,7 +397,7 @@ func (ts *OtpTestSuite) TestSignupOtpClearsUnconfirmedPassword() {
 			// 4. Password A must not open the confirmed account.
 			wLogin := postJSON("/token?grant_type=password", map[string]interface{}{
 				"email":    c.email,
-				"password": attackerPass,
+				"password": firstVal,
 			})
 			assert.Equal(ts.T(), http.StatusBadRequest, wLogin.Code, "prior unconfirmed password must not open confirmed account")
 			errBody := make(map[string]interface{})

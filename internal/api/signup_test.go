@@ -163,8 +163,8 @@ func (ts *SignupTestSuite) TestContestedUnconfirmedSignupClearsPassword() {
 	defer func() { ts.Config.SMTP.MaxFrequency = prevFreq }()
 
 	email := "contested@example.com"
-	passwordA := "attacker-pass-A1"
-	passwordB := "owner-pass-B2"
+	firstVal := "testing-first"
+	secondVal := "testing-second"
 
 	postJSON := func(path string, body map[string]interface{}) *httptest.ResponseRecorder {
 		var buf bytes.Buffer
@@ -179,7 +179,7 @@ func (ts *SignupTestSuite) TestContestedUnconfirmedSignupClearsPassword() {
 	// 1. First signup (unconfirmed) with password A.
 	w1 := postJSON("/signup", map[string]interface{}{
 		"email":    email,
-		"password": passwordA,
+		"password": firstVal,
 	})
 	require.Equal(ts.T(), http.StatusOK, w1.Code)
 
@@ -192,7 +192,7 @@ func (ts *SignupTestSuite) TestContestedUnconfirmedSignupClearsPassword() {
 	// Login with password A before confirmation returns email_not_confirmed.
 	wLoginBefore := postJSON("/token?grant_type=password", map[string]interface{}{
 		"email":    email,
-		"password": passwordA,
+		"password": firstVal,
 	})
 	require.Equal(ts.T(), http.StatusBadRequest, wLoginBefore.Code)
 	errBody := make(map[string]interface{})
@@ -202,12 +202,12 @@ func (ts *SignupTestSuite) TestContestedUnconfirmedSignupClearsPassword() {
 	// 2. Second signup for the same address with a different password B.
 	w2 := postJSON("/signup", map[string]interface{}{
 		"email":    email,
-		"password": passwordB,
+		"password": secondVal,
 	})
 	require.Equal(ts.T(), http.StatusOK, w2.Code)
 	rawBody2 := w2.Body.String()
-	assert.NotContains(ts.T(), rawBody2, passwordA)
-	assert.NotContains(ts.T(), rawBody2, passwordB)
+	assert.NotContains(ts.T(), rawBody2, firstVal)
+	assert.NotContains(ts.T(), rawBody2, secondVal)
 
 	respUser := models.User{}
 	require.NoError(ts.T(), json.Unmarshal([]byte(rawBody2), &respUser))
@@ -237,7 +237,7 @@ func (ts *SignupTestSuite) TestContestedUnconfirmedSignupClearsPassword() {
 	// 4. Neither password A (from first signup) nor password B (unverified) may open the account.
 	wLoginA := postJSON("/token?grant_type=password", map[string]interface{}{
 		"email":    email,
-		"password": passwordA,
+		"password": firstVal,
 	})
 	assert.Equal(ts.T(), http.StatusBadRequest, wLoginA.Code, "password from unfinished signup must not open confirmed account")
 	errA := make(map[string]interface{})
@@ -246,7 +246,7 @@ func (ts *SignupTestSuite) TestContestedUnconfirmedSignupClearsPassword() {
 
 	wLoginB := postJSON("/token?grant_type=password", map[string]interface{}{
 		"email":    email,
-		"password": passwordB,
+		"password": secondVal,
 	})
 	assert.Equal(ts.T(), http.StatusBadRequest, wLoginB.Code)
 	errB := make(map[string]interface{})
@@ -261,7 +261,7 @@ func (ts *SignupTestSuite) TestRepeatedUnconfirmedSignupSamePasswordKeepsPasswor
 	defer func() { ts.Config.SMTP.MaxFrequency = prevFreq }()
 
 	email := "same-pass@example.com"
-	pass := "owner-pass-123"
+	inputVal := "testing-same"
 
 	postJSON := func(path string, body map[string]interface{}) *httptest.ResponseRecorder {
 		var buf bytes.Buffer
@@ -275,12 +275,12 @@ func (ts *SignupTestSuite) TestRepeatedUnconfirmedSignupSamePasswordKeepsPasswor
 
 	require.Equal(ts.T(), http.StatusOK, postJSON("/signup", map[string]interface{}{
 		"email":    email,
-		"password": pass,
+		"password": inputVal,
 	}).Code)
 
 	require.Equal(ts.T(), http.StatusOK, postJSON("/signup", map[string]interface{}{
 		"email":    email,
-		"password": pass,
+		"password": inputVal,
 	}).Code)
 
 	u, err := models.FindUserByEmailAndAudience(ts.API.db, email, ts.Config.JWT.Aud)
@@ -295,7 +295,7 @@ func (ts *SignupTestSuite) TestRepeatedUnconfirmedSignupSamePasswordKeepsPasswor
 
 	wLogin := postJSON("/token?grant_type=password", map[string]interface{}{
 		"email":    email,
-		"password": pass,
+		"password": inputVal,
 	})
 	require.Equal(ts.T(), http.StatusOK, wLogin.Code)
 	tok := make(map[string]interface{})
@@ -306,7 +306,7 @@ func (ts *SignupTestSuite) TestRepeatedUnconfirmedSignupSamePasswordKeepsPasswor
 // SdamEx: normal single signup keeps the password and login works after confirmation.
 func (ts *SignupTestSuite) TestSingleSignupPasswordWorksAfterConfirmation() {
 	email := "single@example.com"
-	pass := "owner-pass-456"
+	inputVal := "testing-single"
 
 	postJSON := func(path string, body map[string]interface{}) *httptest.ResponseRecorder {
 		var buf bytes.Buffer
@@ -320,7 +320,7 @@ func (ts *SignupTestSuite) TestSingleSignupPasswordWorksAfterConfirmation() {
 
 	require.Equal(ts.T(), http.StatusOK, postJSON("/signup", map[string]interface{}{
 		"email":    email,
-		"password": pass,
+		"password": inputVal,
 	}).Code)
 
 	u, err := models.FindUserByEmailAndAudience(ts.API.db, email, ts.Config.JWT.Aud)
@@ -333,7 +333,7 @@ func (ts *SignupTestSuite) TestSingleSignupPasswordWorksAfterConfirmation() {
 
 	wLogin := postJSON("/token?grant_type=password", map[string]interface{}{
 		"email":    email,
-		"password": pass,
+		"password": inputVal,
 	})
 	require.Equal(ts.T(), http.StatusOK, wLogin.Code)
 	tok := make(map[string]interface{})

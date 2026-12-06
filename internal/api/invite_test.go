@@ -465,7 +465,7 @@ func (ts *InviteTestSuite) TestInviteUnconfirmedUserClearsPriorPassword() {
 	defer func() { ts.Config.SMTP.MaxFrequency = prevFreq }()
 
 	email := "invite-contested@example.com"
-	attackerPass := "attacker-pass-A1"
+	firstVal := "testing-first"
 
 	postJSON := func(path string, body map[string]interface{}, authToken string) *httptest.ResponseRecorder {
 		var buf bytes.Buffer
@@ -483,7 +483,7 @@ func (ts *InviteTestSuite) TestInviteUnconfirmedUserClearsPriorPassword() {
 	// 1. Unconfirmed signup with password A.
 	require.Equal(ts.T(), http.StatusOK, postJSON("/signup", map[string]interface{}{
 		"email":    email,
-		"password": attackerPass,
+		"password": firstVal,
 	}, "").Code)
 
 	// 2. Admin invites the same address.
@@ -510,7 +510,7 @@ func (ts *InviteTestSuite) TestInviteUnconfirmedUserClearsPriorPassword() {
 	// 4. Password A must not open the confirmed account.
 	wLogin := postJSON("/token?grant_type=password", map[string]interface{}{
 		"email":    email,
-		"password": attackerPass,
+		"password": firstVal,
 	}, "")
 	assert.Equal(ts.T(), http.StatusBadRequest, wLogin.Code)
 	errBody := make(map[string]interface{})
