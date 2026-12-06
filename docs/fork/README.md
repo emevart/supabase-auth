@@ -132,9 +132,19 @@ version output или image layout требуют consumer review до инте�
 
 - Yandex — OAuth 2.0 provider, текущий код возвращает `RequiresPKCE() == false`.
   Изменение требует проверки общего state/PKCE flow и реального provider contract.
-- Код доверяет Yandex profile и помечает возвращённые email verified. Это влияет
-  на account linking; предположение должно быть подтверждено актуальной provider
-  документацией и тестами перед изменением или upstream sync.
+- Почта Yandex (`GetUserData`): подтверждённым (`Verified: true, Primary: true`)
+  считается только `default_email`. Документация Яндекс ID не обещает
+  подтверждение адресов и не отдаёт флаг `email_verified`, хотя по справке
+  лайт-регистрация и запасная почта требуют кода из письма, а массив `emails`
+  сейчас содержит только `default_email`. Дополнительные адреса из `emails`
+  помечаются как `Verified: false, Primary: false` и при выключенном
+  `GOTRUE_MAILER_AUTOCONFIRM` (так в SdamEx) не участвуют в account linking:
+  с autoconfirm upstream GoTrue считает подтверждёнными все адреса любого
+  провайдера. Если `default_email` пуст, `emails` игнорируются, чтобы
+  профиль без основного адреса не создавал учётную запись по неподтверждённой
+  почте. Вопрос о том, может ли неподтверждённый адрес попасть в `default_email`
+  (запасная почта, телефонные и старые социальные аккаунты), остаётся открытым
+  до live-проверки на тестовом аккаунте и ответа поддержки Яндекса.
 - `u.ID` становится identity subject. Нельзя заменять его login/email или менять
   namespace provider без плана совместимости существующих identities.
 - Redirect/referrer allow-list и callback различаются по окружениям. Неверный URI
