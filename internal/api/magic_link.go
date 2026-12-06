@@ -37,8 +37,12 @@ func (p *MagicLinkParams) Validate(a *API) error {
 	return nil
 }
 
-// MagicLink sends a recovery email
+// MagicLink sends a magic link or starts signup.
 func (a *API) MagicLink(w http.ResponseWriter, r *http.Request) error {
+	return a.magicLink(w, r, true)
+}
+
+func (a *API) magicLink(w http.ResponseWriter, r *http.Request, createUser bool) error {
 	ctx := r.Context()
 	db := a.db.WithContext(ctx)
 	config := a.config
@@ -82,6 +86,12 @@ func (a *API) MagicLink(w http.ResponseWriter, r *http.Request) error {
 		isNewUser = !user.IsConfirmed()
 	}
 	if isNewUser {
+		if !createUser {
+			// Login-only OTP never creates an account or completes an unfinished
+			// signup, and gives both cases the same response as a successful send.
+			return sendJSON(w, http.StatusOK, map[string]string{})
+		}
+
 		// User either doesn't exist or hasn't completed the signup process.
 		// Sign them up with temporary password.
 		password := crypto.GeneratePassword(config.Password.RequiredCharacters, 33)
