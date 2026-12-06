@@ -672,9 +672,9 @@ func (a *API) verifyTokenHash(conn *storage.Connection, params *VerifyParams) (*
 		}
 		return nil, apierrors.NewInternalServerError("Database error locking user for email link").WithInternalError(err)
 	}
-	if err := a.checkOTPBlock(conn, user, invalidLink); err != nil {
-		return nil, err
-	}
+	// Do not apply the OTP failure lockout to token_hash links: a 256-bit
+	// server-keyed HMAC link cannot be brute-forced, so blocking links would
+	// only enable targeted login denial-of-service.
 
 	if user.IsBanned() {
 		return nil, apierrors.NewForbiddenError(apierrors.ErrorCodeUserBanned, "User is banned")
