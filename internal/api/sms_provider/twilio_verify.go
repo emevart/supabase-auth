@@ -16,7 +16,7 @@ const (
 	verifyServiceApiBase = "https://verify.twilio.com/v2/Services/"
 )
 
-var ErrTwilioVerifyInvalidOTP = errors.New("Twilio Verify rejected the OTP")
+var ErrTwilioVerifyInvalidOTP = errors.New("twilio verify rejected the OTP")
 
 type TwilioVerifyProvider struct {
 	Config  *conf.TwilioVerifyProviderConfiguration
