@@ -15,8 +15,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
+	"github.com/supabase/auth/internal/api/apierrors"
 	"github.com/supabase/auth/internal/conf"
 	"github.com/supabase/auth/internal/crypto"
+	mail "github.com/supabase/auth/internal/mailer"
 	"github.com/supabase/auth/internal/models"
 )
 
@@ -453,4 +455,65 @@ func (ts *InviteTestSuite) TestInviteExternalGitlab_MismatchedEmails() {
 	ts.Require().NoError(err, u.RawQuery)
 	ts.Require().NotEmpty(v.Get("error_description"))
 	ts.Require().Equal("invalid_request", v.Get("error"))
+}
+
+// SdamEx: inviting an address that already has an unconfirmed signup must clear
+// the unconfirmed password so it cannot survive invite verification.
+func (ts *InviteTestSuite) TestInviteUnconfirmedUserClearsPriorPassword() {
+	prevFreq := ts.Config.SMTP.MaxFrequency
+	ts.Config.SMTP.MaxFrequency = 0
+	defer func() { ts.Config.SMTP.MaxFrequency = prevFreq }()
+
+	email := "invite-contested@example.com"
+	firstVal := "testing-first"
+
+	postJSON := func(path string, body map[string]interface{}, authToken string) *httptest.ResponseRecorder {
+		var buf bytes.Buffer
+		require.NoError(ts.T(), json.NewEncoder(&buf).Encode(body))
+		req := httptest.NewRequest(http.MethodPost, path, &buf)
+		req.Header.Set("Content-Type", "application/json")
+		if authToken != "" {
+			req.Header.Set("Authorization", fmt.Sprintf("Bearer %s", authToken))
+		}
+		w := httptest.NewRecorder()
+		ts.API.handler.ServeHTTP(w, req)
+		return w
+	}
+
+	// 1. Unconfirmed signup with password A.
+	require.Equal(ts.T(), http.StatusOK, postJSON("/signup", map[string]interface{}{
+		"email":    email,
+		"password": firstVal,
+	}, "").Code)
+
+	// 2. Admin invites the same address.
+	require.Equal(ts.T(), http.StatusOK, postJSON("/invite", map[string]interface{}{
+		"email": email,
+	}, ts.token).Code)
+
+	u, err := models.FindUserByEmailAndAudience(ts.API.db, email, ts.Config.JWT.Aud)
+	require.NoError(ts.T(), err)
+	require.False(ts.T(), u.IsConfirmed())
+	require.NotEmpty(ts.T(), u.ConfirmationToken)
+	assert.False(ts.T(), u.HasPassword(), "inviting an unconfirmed user must clear prior password")
+
+	// 3. Recipient accepts the invite.
+	require.Equal(ts.T(), http.StatusOK, postJSON("/verify", map[string]interface{}{
+		"type":       mail.InviteVerification,
+		"token_hash": u.ConfirmationToken,
+	}, "").Code)
+
+	confirmed, err := models.FindUserByEmailAndAudience(ts.API.db, email, ts.Config.JWT.Aud)
+	require.NoError(ts.T(), err)
+	require.True(ts.T(), confirmed.IsConfirmed())
+
+	// 4. Password A must not open the confirmed account.
+	wLogin := postJSON("/token?grant_type=password", map[string]interface{}{
+		"email":    email,
+		"password": firstVal,
+	}, "")
+	assert.Equal(ts.T(), http.StatusBadRequest, wLogin.Code)
+	errBody := make(map[string]interface{})
+	require.NoError(ts.T(), json.NewDecoder(wLogin.Body).Decode(&errBody))
+	assert.Equal(ts.T(), apierrors.ErrorCodeInvalidCredentials, errBody["error_code"])
 }

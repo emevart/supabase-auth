@@ -376,6 +376,12 @@ func (a *API) recoverVerify(r *http.Request, conn *storage.Connection, user *mod
 			return terr
 		}
 		if !user.IsConfirmed() {
+			// SdamEx: clear any password set before email confirmation so a
+			// password from an unfinished signup cannot survive recovery or
+			// magiclink confirmation.
+			if terr = user.ClearUnconfirmedPassword(tx); terr != nil {
+				return terr
+			}
 			if terr = models.NewAuditLogEntry(config.AuditLog, r, tx, user, models.UserSignedUpAction, "", map[string]interface{}{
 				"provider": EmailProvider,
 			}); terr != nil {

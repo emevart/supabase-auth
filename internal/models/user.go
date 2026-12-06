@@ -426,6 +426,49 @@ func (u *User) Authenticate(ctx context.Context, tx *storage.Connection, passwor
 	return compareErr == nil, encrypt && (es == nil || es.ShouldReEncrypt(encryptionKeyID)), nil
 }
 
+// MatchesPassword reports whether password matches the user's stored password
+// hash without mutating the user. Returns false when no password is set.
+func (u *User) MatchesPassword(ctx context.Context, password string, decryptionKeys map[string]string) (bool, error) {
+	if u.EncryptedPassword == nil || *u.EncryptedPassword == "" {
+		return false, nil
+	}
+
+	hash := *u.EncryptedPassword
+	if es := crypto.ParseEncryptedString(hash); es != nil {
+		h, err := es.Decrypt(u.ID.String(), decryptionKeys)
+		if err != nil {
+			return false, err
+		}
+		hash = string(h)
+	}
+
+	return crypto.CompareHashAndPassword(ctx, hash, password) == nil, nil
+}
+
+// ClearUnconfirmedPassword clears the stored password hash of a user whose
+// email and phone are both unconfirmed, so no password set before confirmation
+// can survive confirmation. A user with a confirmed email or phone is never
+// touched: the UPDATE re-checks both predicates on the locked row, so a
+// concurrent confirmation keeps its password.
+func (u *User) ClearUnconfirmedPassword(tx *storage.Connection) error {
+	if u.IsConfirmed() || u.IsPhoneConfirmed() || !u.HasPassword() {
+		return nil
+	}
+
+	count, err := tx.RawQuery(
+		"UPDATE "+(&pop.Model{Value: User{}}).TableName()+" SET encrypted_password = NULL, updated_at = ? WHERE id = ? AND email_confirmed_at IS NULL AND phone_confirmed_at IS NULL",
+		time.Now().UTC(),
+		u.ID,
+	).ExecWithCount()
+	if err != nil {
+		return err
+	}
+	if count > 0 {
+		u.EncryptedPassword = nil
+	}
+	return nil
+}
+
 // ConfirmReauthentication resets the reauthentication token
 func (u *User) ConfirmReauthentication(tx *storage.Connection) error {
 	u.ReauthenticationToken = ""

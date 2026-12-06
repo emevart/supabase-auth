@@ -13,6 +13,7 @@ import (
 	"github.com/supabase/auth/internal/api/sms_provider"
 	"github.com/supabase/auth/internal/metering"
 	"github.com/supabase/auth/internal/models"
+	"github.com/supabase/auth/internal/observability"
 	"github.com/supabase/auth/internal/storage"
 )
 
@@ -176,6 +177,7 @@ func (a *API) Signup(w http.ResponseWriter, r *http.Request) error {
 	}
 
 	var signupUser *models.User
+	var clearUnconfirmedPassword bool
 	if user == nil {
 		// always call this outside of a database transaction as this method
 		// can be computationally hard and block due to password hashing
@@ -186,6 +188,24 @@ func (a *API) Signup(w http.ResponseWriter, r *http.Request) error {
 		if err := a.triggerBeforeUserCreated(r, db, signupUser); err != nil {
 			return err
 		}
+	} else if user.HasPassword() && ((params.Provider == "email" && !user.IsConfirmed()) || (params.Provider == "phone" && !user.IsPhoneConfirmed())) {
+		// SdamEx: compare outside the DB transaction (same timing class as
+		// password hashing above). If a different password is submitted for an
+		// account whose email or phone (the one being signed up) is unconfirmed,
+		// including via /otp or /magiclink, which generate a random password and
+		// delegate here, clear the stored password in the transaction below so
+		// an earlier signup's password cannot survive confirmation.
+		// ClearUnconfirmedPassword itself leaves a user with any confirmed
+		// email or phone untouched.
+		matches, err := user.MatchesPassword(ctx, params.Password, config.Security.DBEncryption.DecryptionKeys)
+		if err != nil {
+			// A hash that cannot be decrypted (e.g. its key was rotated out)
+			// cannot be compared: treat it as a different password, so the
+			// answer stays the same and the stale password is cleared.
+			observability.GetLogEntry(r).Entry.WithError(err).WithField("user_id", user.ID).Warn("signup: stored password of unconfirmed user cannot be compared, clearing it")
+			matches = false
+		}
+		clearUnconfirmedPassword = !matches
 	}
 
 	err = db.Transaction(func(tx *storage.Connection) error {
@@ -194,7 +214,14 @@ func (a *API) Signup(w http.ResponseWriter, r *http.Request) error {
 			if (params.Provider == "email" && user.IsConfirmed()) || (params.Provider == "phone" && user.IsPhoneConfirmed()) {
 				return UserExistsError
 			}
-			// do not update the user because we can't be sure of their claimed identity
+			// do not update the user because we can't be sure of their claimed identity,
+			// except clearing a contested password so a prior unfinished signup's
+			// password cannot survive confirmation
+			if clearUnconfirmedPassword {
+				if terr = user.ClearUnconfirmedPassword(tx); terr != nil {
+					return apierrors.NewInternalServerError("Database error updating user").WithInternalError(terr)
+				}
+			}
 		} else {
 			user, terr = a.signupNewUser(tx, signupUser)
 			if terr != nil {
