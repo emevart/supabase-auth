@@ -154,11 +154,12 @@ func (ts *AccountLinkingTestSuite) TestLinkingScenarios() {
 	require.NoError(ts.T(), ts.db.Create(identityB))
 
 	cases := []struct {
-		desc     string
-		email    provider.Email
-		sub      string
-		provider string
-		decision AccountLinkingResult
+		desc        string
+		email       provider.Email
+		extraEmails []provider.Email
+		sub         string
+		provider    string
+		decision    AccountLinkingResult
 	}{
 		{
 			// link decision because the below described identity is in the default linking domain but uses "other-provider" instead of "provder"
@@ -261,13 +262,43 @@ func (ts *AccountLinkingTestSuite) TestLinkingScenarios() {
 				},
 			},
 		},
+		{
+			desc: "create account when primary email is verified and free and secondary unverified email matches existing user",
+			email: provider.Email{
+				Email:    "fresh@example.com",
+				Verified: true,
+				Primary:  true,
+			},
+			extraEmails: []provider.Email{
+				{
+					Email:    "test@example.com",
+					Verified: false,
+					Primary:  false,
+				},
+			},
+			sub:      "111111111",
+			provider: "other-provider",
+			decision: AccountLinkingResult{
+				Decision:      CreateAccount,
+				LinkingDomain: "default",
+				CandidateEmail: provider.Email{
+					Email:    "fresh@example.com",
+					Verified: true,
+					Primary:  true,
+				},
+			},
+		},
 	}
 
 	for _, c := range cases {
 		ts.Run(c.desc, func() {
-			decision, err := DetermineAccountLinking(ts.db, ts.config, []provider.Email{c.email}, ts.config.JWT.Aud, c.provider, c.sub)
+			emails := append([]provider.Email{c.email}, c.extraEmails...)
+			decision, err := DetermineAccountLinking(ts.db, ts.config, emails, ts.config.JWT.Aud, c.provider, c.sub)
 			require.NoError(ts.T(), err)
 			require.Equal(ts.T(), c.decision.Decision, decision.Decision)
+			if c.decision.User == nil {
+				require.Nil(ts.T(), decision.User)
+			}
 			require.Equal(ts.T(), c.decision.LinkingDomain, decision.LinkingDomain)
 			require.Equal(ts.T(), c.decision.CandidateEmail.Email, decision.CandidateEmail.Email)
 			require.Equal(ts.T(), c.decision.CandidateEmail.Verified, decision.CandidateEmail.Verified)
