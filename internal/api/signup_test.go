@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
+	"github.com/supabase/auth/internal/api/apierrors"
 	"github.com/supabase/auth/internal/conf"
 	"github.com/supabase/auth/internal/models"
 )
@@ -150,4 +151,192 @@ func (ts *SignupTestSuite) TestVerifySignup() {
 	require.NotEmpty(ts.T(), v.Get("access_token"))
 	require.NotEmpty(ts.T(), v.Get("expires_in"))
 	require.NotEmpty(ts.T(), v.Get("refresh_token"))
+}
+
+// SdamEx: pre-account hijacking via contested unconfirmed signup.
+// When an address is registered with password A (unconfirmed), a later signup
+// with a different password B must clear password A before sending the new
+// confirmation so that password A cannot open the account once confirmed.
+func (ts *SignupTestSuite) TestContestedUnconfirmedSignupClearsPassword() {
+	prevFreq := ts.Config.SMTP.MaxFrequency
+	ts.Config.SMTP.MaxFrequency = 0
+	defer func() { ts.Config.SMTP.MaxFrequency = prevFreq }()
+
+	email := "contested@example.com"
+	passwordA := "attacker-pass-A1"
+	passwordB := "owner-pass-B2"
+
+	postJSON := func(path string, body map[string]interface{}) *httptest.ResponseRecorder {
+		var buf bytes.Buffer
+		require.NoError(ts.T(), json.NewEncoder(&buf).Encode(body))
+		req := httptest.NewRequest(http.MethodPost, path, &buf)
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		ts.API.handler.ServeHTTP(w, req)
+		return w
+	}
+
+	// 1. First signup (unconfirmed) with password A.
+	w1 := postJSON("/signup", map[string]interface{}{
+		"email":    email,
+		"password": passwordA,
+	})
+	require.Equal(ts.T(), http.StatusOK, w1.Code)
+
+	u1, err := models.FindUserByEmailAndAudience(ts.API.db, email, ts.Config.JWT.Aud)
+	require.NoError(ts.T(), err)
+	require.False(ts.T(), u1.IsConfirmed())
+	firstToken := u1.ConfirmationToken
+	require.NotEmpty(ts.T(), firstToken)
+
+	// Login with password A before confirmation returns email_not_confirmed.
+	wLoginBefore := postJSON("/token?grant_type=password", map[string]interface{}{
+		"email":    email,
+		"password": passwordA,
+	})
+	require.Equal(ts.T(), http.StatusBadRequest, wLoginBefore.Code)
+	errBody := make(map[string]interface{})
+	require.NoError(ts.T(), json.NewDecoder(wLoginBefore.Body).Decode(&errBody))
+	require.Equal(ts.T(), apierrors.ErrorCodeEmailNotConfirmed, errBody["error_code"])
+
+	// 2. Second signup for the same address with a different password B.
+	w2 := postJSON("/signup", map[string]interface{}{
+		"email":    email,
+		"password": passwordB,
+	})
+	require.Equal(ts.T(), http.StatusOK, w2.Code)
+	rawBody2 := w2.Body.String()
+	assert.NotContains(ts.T(), rawBody2, passwordA)
+	assert.NotContains(ts.T(), rawBody2, passwordB)
+
+	respUser := models.User{}
+	require.NoError(ts.T(), json.Unmarshal([]byte(rawBody2), &respUser))
+	assert.Equal(ts.T(), email, respUser.GetEmail())
+	assert.Equal(ts.T(), ts.Config.JWT.Aud, respUser.Aud)
+	assert.Nil(ts.T(), respUser.EmailConfirmedAt)
+	assert.Equal(ts.T(), "email", respUser.AppMetaData["provider"])
+
+	u2, err := models.FindUserByEmailAndAudience(ts.API.db, email, ts.Config.JWT.Aud)
+	require.NoError(ts.T(), err)
+	require.False(ts.T(), u2.IsConfirmed())
+	require.NotEmpty(ts.T(), u2.ConfirmationToken)
+	require.NotEqual(ts.T(), firstToken, u2.ConfirmationToken)
+	assert.False(ts.T(), u2.HasPassword(), "contested signup must clear prior unconfirmed password")
+
+	// 3. Owner confirms the email with the newly issued confirmation token.
+	wVerify := postJSON("/verify", map[string]interface{}{
+		"type":       mail.EmailOTPVerification,
+		"token_hash": u2.ConfirmationToken,
+	})
+	require.Equal(ts.T(), http.StatusOK, wVerify.Code)
+
+	u3, err := models.FindUserByEmailAndAudience(ts.API.db, email, ts.Config.JWT.Aud)
+	require.NoError(ts.T(), err)
+	require.True(ts.T(), u3.IsConfirmed())
+
+	// 4. Neither password A (from first signup) nor password B (unverified) may open the account.
+	wLoginA := postJSON("/token?grant_type=password", map[string]interface{}{
+		"email":    email,
+		"password": passwordA,
+	})
+	assert.Equal(ts.T(), http.StatusBadRequest, wLoginA.Code, "password from unfinished signup must not open confirmed account")
+	errA := make(map[string]interface{})
+	require.NoError(ts.T(), json.NewDecoder(wLoginA.Body).Decode(&errA))
+	assert.Equal(ts.T(), apierrors.ErrorCodeInvalidCredentials, errA["error_code"])
+
+	wLoginB := postJSON("/token?grant_type=password", map[string]interface{}{
+		"email":    email,
+		"password": passwordB,
+	})
+	assert.Equal(ts.T(), http.StatusBadRequest, wLoginB.Code)
+	errB := make(map[string]interface{})
+	require.NoError(ts.T(), json.NewDecoder(wLoginB.Body).Decode(&errB))
+	assert.Equal(ts.T(), apierrors.ErrorCodeInvalidCredentials, errB["error_code"])
+}
+
+// SdamEx: repeating an unconfirmed signup with the same password keeps it.
+func (ts *SignupTestSuite) TestRepeatedUnconfirmedSignupSamePasswordKeepsPassword() {
+	prevFreq := ts.Config.SMTP.MaxFrequency
+	ts.Config.SMTP.MaxFrequency = 0
+	defer func() { ts.Config.SMTP.MaxFrequency = prevFreq }()
+
+	email := "same-pass@example.com"
+	pass := "owner-pass-123"
+
+	postJSON := func(path string, body map[string]interface{}) *httptest.ResponseRecorder {
+		var buf bytes.Buffer
+		require.NoError(ts.T(), json.NewEncoder(&buf).Encode(body))
+		req := httptest.NewRequest(http.MethodPost, path, &buf)
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		ts.API.handler.ServeHTTP(w, req)
+		return w
+	}
+
+	require.Equal(ts.T(), http.StatusOK, postJSON("/signup", map[string]interface{}{
+		"email":    email,
+		"password": pass,
+	}).Code)
+
+	require.Equal(ts.T(), http.StatusOK, postJSON("/signup", map[string]interface{}{
+		"email":    email,
+		"password": pass,
+	}).Code)
+
+	u, err := models.FindUserByEmailAndAudience(ts.API.db, email, ts.Config.JWT.Aud)
+	require.NoError(ts.T(), err)
+	require.True(ts.T(), u.HasPassword())
+
+	wVerify := postJSON("/verify", map[string]interface{}{
+		"type":       mail.EmailOTPVerification,
+		"token_hash": u.ConfirmationToken,
+	})
+	require.Equal(ts.T(), http.StatusOK, wVerify.Code)
+
+	wLogin := postJSON("/token?grant_type=password", map[string]interface{}{
+		"email":    email,
+		"password": pass,
+	})
+	require.Equal(ts.T(), http.StatusOK, wLogin.Code)
+	tok := make(map[string]interface{})
+	require.NoError(ts.T(), json.NewDecoder(wLogin.Body).Decode(&tok))
+	assert.NotEmpty(ts.T(), tok["access_token"])
+}
+
+// SdamEx: normal single signup keeps the password and login works after confirmation.
+func (ts *SignupTestSuite) TestSingleSignupPasswordWorksAfterConfirmation() {
+	email := "single@example.com"
+	pass := "owner-pass-456"
+
+	postJSON := func(path string, body map[string]interface{}) *httptest.ResponseRecorder {
+		var buf bytes.Buffer
+		require.NoError(ts.T(), json.NewEncoder(&buf).Encode(body))
+		req := httptest.NewRequest(http.MethodPost, path, &buf)
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		ts.API.handler.ServeHTTP(w, req)
+		return w
+	}
+
+	require.Equal(ts.T(), http.StatusOK, postJSON("/signup", map[string]interface{}{
+		"email":    email,
+		"password": pass,
+	}).Code)
+
+	u, err := models.FindUserByEmailAndAudience(ts.API.db, email, ts.Config.JWT.Aud)
+	require.NoError(ts.T(), err)
+
+	require.Equal(ts.T(), http.StatusOK, postJSON("/verify", map[string]interface{}{
+		"type":       mail.EmailOTPVerification,
+		"token_hash": u.ConfirmationToken,
+	}).Code)
+
+	wLogin := postJSON("/token?grant_type=password", map[string]interface{}{
+		"email":    email,
+		"password": pass,
+	})
+	require.Equal(ts.T(), http.StatusOK, wLogin.Code)
+	tok := make(map[string]interface{})
+	require.NoError(ts.T(), json.NewDecoder(wLogin.Body).Decode(&tok))
+	assert.NotEmpty(ts.T(), tok["access_token"])
 }

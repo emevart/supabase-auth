@@ -1575,3 +1575,111 @@ func (ts *VerifyTestSuite) TestVerifyPhoneChangeSendsNotificationEmailDisabled()
 	// Assert that phone change notification email was not sent
 	require.Len(ts.T(), mockMailer.PhoneChangedMailCalls, 0, "Expected 0 phone change notification email(s) to be sent")
 }
+
+// SdamEx: recoverVerify confirms an unconfirmed user when verifying a recovery
+// token. Any password set before confirmation must be cleared so it cannot open
+// the account after confirmation.
+func (ts *VerifyTestSuite) TestRecoverVerifyUnconfirmedClearsPassword() {
+	prevFreq := ts.Config.SMTP.MaxFrequency
+	ts.Config.SMTP.MaxFrequency = 0
+	defer func() { ts.Config.SMTP.MaxFrequency = prevFreq }()
+
+	email := "recover-unconfirmed@example.com"
+	attackerPass := "attacker-pass-A1"
+
+	postJSON := func(path string, body map[string]interface{}) *httptest.ResponseRecorder {
+		var buf bytes.Buffer
+		require.NoError(ts.T(), json.NewEncoder(&buf).Encode(body))
+		req := httptest.NewRequest(http.MethodPost, path, &buf)
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		ts.API.handler.ServeHTTP(w, req)
+		return w
+	}
+
+	// 1. Unconfirmed signup with password A.
+	require.Equal(ts.T(), http.StatusOK, postJSON("/signup", map[string]interface{}{
+		"email":    email,
+		"password": attackerPass,
+	}).Code)
+
+	// 2. Password recovery requested for the unconfirmed address.
+	require.Equal(ts.T(), http.StatusOK, postJSON("/recover", map[string]interface{}{
+		"email": email,
+	}).Code)
+
+	u, err := models.FindUserByEmailAndAudience(ts.API.db, email, ts.Config.JWT.Aud)
+	require.NoError(ts.T(), err)
+	require.False(ts.T(), u.IsConfirmed())
+	require.NotEmpty(ts.T(), u.RecoveryToken)
+
+	// 3. Recovery token verified -> recoverVerify confirms the user.
+	require.Equal(ts.T(), http.StatusOK, postJSON("/verify", map[string]interface{}{
+		"type":       mail.RecoveryVerification,
+		"token_hash": u.RecoveryToken,
+	}).Code)
+
+	confirmed, err := models.FindUserByEmailAndAudience(ts.API.db, email, ts.Config.JWT.Aud)
+	require.NoError(ts.T(), err)
+	require.True(ts.T(), confirmed.IsConfirmed())
+	assert.False(ts.T(), confirmed.HasPassword(), "recoverVerify must clear pre-confirmation password")
+
+	// 4. Password A must not open the confirmed account.
+	wLogin := postJSON("/token?grant_type=password", map[string]interface{}{
+		"email":    email,
+		"password": attackerPass,
+	})
+	assert.Equal(ts.T(), http.StatusBadRequest, wLogin.Code)
+	errBody := make(map[string]interface{})
+	require.NoError(ts.T(), json.NewDecoder(wLogin.Body).Decode(&errBody))
+	assert.Equal(ts.T(), apierrors.ErrorCodeInvalidCredentials, errBody["error_code"])
+}
+
+// SdamEx: recoverVerify on an already-confirmed user must keep their password
+// until they explicitly change it.
+func (ts *VerifyTestSuite) TestRecoverVerifyConfirmedKeepsPassword() {
+	prevFreq := ts.Config.SMTP.MaxFrequency
+	ts.Config.SMTP.MaxFrequency = 0
+	defer func() { ts.Config.SMTP.MaxFrequency = prevFreq }()
+
+	email := "recover-confirmed@example.com"
+	ownerPass := "owner-pass-B2"
+
+	postJSON := func(path string, body map[string]interface{}) *httptest.ResponseRecorder {
+		var buf bytes.Buffer
+		require.NoError(ts.T(), json.NewEncoder(&buf).Encode(body))
+		req := httptest.NewRequest(http.MethodPost, path, &buf)
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		ts.API.handler.ServeHTTP(w, req)
+		return w
+	}
+
+	require.Equal(ts.T(), http.StatusOK, postJSON("/signup", map[string]interface{}{
+		"email":    email,
+		"password": ownerPass,
+	}).Code)
+
+	u, err := models.FindUserByEmailAndAudience(ts.API.db, email, ts.Config.JWT.Aud)
+	require.NoError(ts.T(), err)
+	require.NoError(ts.T(), u.Confirm(ts.API.db))
+
+	require.Equal(ts.T(), http.StatusOK, postJSON("/recover", map[string]interface{}{
+		"email": email,
+	}).Code)
+
+	u, err = models.FindUserByEmailAndAudience(ts.API.db, email, ts.Config.JWT.Aud)
+	require.NoError(ts.T(), err)
+	require.NotEmpty(ts.T(), u.RecoveryToken)
+
+	require.Equal(ts.T(), http.StatusOK, postJSON("/verify", map[string]interface{}{
+		"type":       mail.RecoveryVerification,
+		"token_hash": u.RecoveryToken,
+	}).Code)
+
+	wLogin := postJSON("/token?grant_type=password", map[string]interface{}{
+		"email":    email,
+		"password": ownerPass,
+	})
+	require.Equal(ts.T(), http.StatusOK, wLogin.Code)
+}

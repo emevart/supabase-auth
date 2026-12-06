@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/suite"
 	"github.com/supabase/auth/internal/api/apierrors"
 	"github.com/supabase/auth/internal/conf"
+	mail "github.com/supabase/auth/internal/mailer"
 	"github.com/supabase/auth/internal/models"
 )
 
@@ -322,6 +323,88 @@ func (ts *OtpTestSuite) TestLoginOtpForConfirmedUser() {
 	user, err := models.FindUserByEmailAndAudience(ts.API.db, userEmail, ts.Config.JWT.Aud)
 	require.NoError(ts.T(), err)
 	require.NotEmpty(ts.T(), user.RecoveryToken)
+}
+
+// SdamEx: OTP with create_user=true (or omitted default) on an existing
+// unconfirmed account must clear any prior password before sending the code
+// that will confirm the account.
+func (ts *OtpTestSuite) TestSignupOtpClearsUnconfirmedPassword() {
+	prevFreq := ts.Config.SMTP.MaxFrequency
+	ts.Config.SMTP.MaxFrequency = 0
+	defer func() { ts.Config.SMTP.MaxFrequency = prevFreq }()
+
+	cases := []struct {
+		desc       string
+		email      string
+		otpPayload map[string]interface{}
+	}{
+		{
+			desc:  "default create_user",
+			email: "otp-default@example.com",
+			otpPayload: map[string]interface{}{
+				"email": "otp-default@example.com",
+			},
+		},
+		{
+			desc:  "explicit create_user=true",
+			email: "otp-explicit@example.com",
+			otpPayload: map[string]interface{}{
+				"email":       "otp-explicit@example.com",
+				"create_user": true,
+			},
+		},
+	}
+
+	postJSON := func(path string, body map[string]interface{}) *httptest.ResponseRecorder {
+		var buf bytes.Buffer
+		require.NoError(ts.T(), json.NewEncoder(&buf).Encode(body))
+		req := httptest.NewRequest(http.MethodPost, path, &buf)
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		ts.API.handler.ServeHTTP(w, req)
+		return w
+	}
+
+	for _, c := range cases {
+		ts.Run(c.desc, func() {
+			attackerPass := "attacker-pass-A1"
+
+			// 1. Unconfirmed signup with password A.
+			require.Equal(ts.T(), http.StatusOK, postJSON("/signup", map[string]interface{}{
+				"email":    c.email,
+				"password": attackerPass,
+			}).Code)
+
+			// 2. Owner requests email OTP (create_user=true / default).
+			require.Equal(ts.T(), http.StatusOK, postJSON("/otp", c.otpPayload).Code)
+
+			u, err := models.FindUserByEmailAndAudience(ts.API.db, c.email, ts.Config.JWT.Aud)
+			require.NoError(ts.T(), err)
+			require.False(ts.T(), u.IsConfirmed())
+			require.NotEmpty(ts.T(), u.ConfirmationToken)
+			assert.False(ts.T(), u.HasPassword(), "OTP signup path must clear prior unconfirmed password")
+
+			// 3. Owner confirms the email with the OTP token.
+			require.Equal(ts.T(), http.StatusOK, postJSON("/verify", map[string]interface{}{
+				"type":       mail.EmailOTPVerification,
+				"token_hash": u.ConfirmationToken,
+			}).Code)
+
+			confirmed, err := models.FindUserByEmailAndAudience(ts.API.db, c.email, ts.Config.JWT.Aud)
+			require.NoError(ts.T(), err)
+			require.True(ts.T(), confirmed.IsConfirmed())
+
+			// 4. Password A must not open the confirmed account.
+			wLogin := postJSON("/token?grant_type=password", map[string]interface{}{
+				"email":    c.email,
+				"password": attackerPass,
+			})
+			assert.Equal(ts.T(), http.StatusBadRequest, wLogin.Code, "prior unconfirmed password must not open confirmed account")
+			errBody := make(map[string]interface{})
+			require.NoError(ts.T(), json.NewDecoder(wLogin.Body).Decode(&errBody))
+			assert.Equal(ts.T(), apierrors.ErrorCodeInvalidCredentials, errBody["error_code"])
+		})
+	}
 }
 
 func (ts *OtpTestSuite) TestSubsequentOtp() {
