@@ -185,12 +185,14 @@ func TestPoller(t *testing.T) {
 			egCancel()
 		}
 
+		// Add before starting the watcher: notifyFn calls writerWg.Wait, and a
+		// change seen before Add would race with it (go test -race).
+		writerWg.Add(1)
 		eg := new(errgroup.Group)
 		eg.Go(func() error {
 			return pr.watch(egCtx, time.Millisecond*100, notifyFn, errFn)
 		})
 
-		writerWg.Add(1)
 		eg.Go(func() error {
 			defer writerWg.Done()
 
