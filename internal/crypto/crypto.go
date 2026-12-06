@@ -3,10 +3,12 @@ package crypto
 import (
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base32"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -42,8 +44,15 @@ func generateOtp(r io.Reader, digits int) string {
 	return otp
 }
 
-func GenerateTokenHash(emailOrPhone, otp string) string {
-	return fmt.Sprintf("%x", sha256.Sum224([]byte(emailOrPhone+otp)))
+const OTPTokenHashLength = sha256.Size * 2
+
+func GenerateTokenHash(jwtSecret, emailOrPhone, otp string) string {
+	derivation := hmac.New(sha256.New, []byte(jwtSecret))
+	derivation.Write([]byte("sdx-otp-token-hash-v1"))
+	mac := hmac.New(sha256.New, derivation.Sum(nil))
+	mac.Write([]byte(emailOrPhone))
+	mac.Write([]byte(otp))
+	return hex.EncodeToString(mac.Sum(nil))
 }
 
 // Generated a random secure integer from [0, max[

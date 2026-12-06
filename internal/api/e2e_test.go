@@ -169,7 +169,7 @@ func signupAndConfirm(
 	require.NoError(t, err)
 
 	// verify that the latest user from find user matches OTP
-	otpHash := crypto.GenerateTokenHash(
+	otpHash := crypto.GenerateTokenHash(inst.Config.JWT.Secret,
 		expUser.GetEmail(), hookReq.EmailData.Token)
 	require.NotEmpty(t, hookReq.EmailData.Token)
 	require.Equal(t, otpHash, hookReq.EmailData.TokenHash)
@@ -892,9 +892,9 @@ func TestE2EHooks(t *testing.T) {
 				require.Equal(t, newEmail, hookReq.User.EmailChange)
 
 				// verify otps
-				curOtpHash := crypto.GenerateTokenHash(
+				curOtpHash := crypto.GenerateTokenHash(inst.Config.JWT.Secret,
 					curEmail, hookReq.EmailData.Token)
-				newOtpHash := crypto.GenerateTokenHash(
+				newOtpHash := crypto.GenerateTokenHash(inst.Config.JWT.Secret,
 					newEmail, hookReq.EmailData.TokenNew)
 
 				// The hashes are switched incorrectly in the current code, i.e.:
@@ -1015,7 +1015,7 @@ func TestE2EHooks(t *testing.T) {
 				require.Empty(t, hookReq.EmailData.TokenHashNew)
 
 				// verify otps
-				newOtpHash := crypto.GenerateTokenHash(
+				newOtpHash := crypto.GenerateTokenHash(inst.Config.JWT.Secret,
 					newEmail, hookReq.EmailData.Token)
 
 				// The new email is stored on fields without _new suffix.
@@ -1109,7 +1109,7 @@ func TestE2EHooks(t *testing.T) {
 				require.Equal(t, newEmail, hookReq.User.EmailChange)
 
 				// verify otps
-				newOtpHash := crypto.GenerateTokenHash(
+				newOtpHash := crypto.GenerateTokenHash(inst.Config.JWT.Secret,
 					newEmail, hookReq.EmailData.Token)
 
 				// The new email is stored on fields without _new suffix.
@@ -1228,7 +1228,7 @@ func TestE2EHooks(t *testing.T) {
 				require.Empty(t, hookReq.EmailData.TokenHashNew)
 
 				// verify otps
-				newOtpHash := crypto.GenerateTokenHash(
+				newOtpHash := crypto.GenerateTokenHash(inst.Config.JWT.Secret,
 					newEmail, hookReq.EmailData.Token)
 
 				// The new email is stored on fields without _new suffix.

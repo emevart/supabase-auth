@@ -6,13 +6,27 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"github.com/supabase/auth/internal/conf"
 	"github.com/supabase/auth/internal/crypto"
 	mail "github.com/supabase/auth/internal/mailer"
 	"github.com/supabase/auth/internal/models"
 )
+
+func TestLegacyOTPLinkFormatRejected(t *testing.T) {
+	a := &API{config: &conf.GlobalConfiguration{}}
+	for _, prefix := range []string{"", PKCEPrefix} {
+		// A synthetic value with the legacy digest width is rejected before lookup.
+		_, err := a.verifyTokenHash(nil, &VerifyParams{Type: mail.MagicLinkVerification, TokenHash: prefix + strings.Repeat("a", 56)})
+		var response *HTTPError
+		require.ErrorAs(t, err, &response)
+		require.Equal(t, http.StatusForbidden, response.HTTPStatus)
+		require.Equal(t, "otp_expired", response.ErrorCode)
+	}
+}
 
 func (ts *VerifyTestSuite) TestOTPFailureWindow() {
 	for _, kind := range []string{mail.MagicLinkVerification, mail.RecoveryVerification} {
@@ -24,7 +38,7 @@ func (ts *VerifyTestSuite) TestOTPFailureWindow() {
 			issue := func() {
 				now := time.Now()
 				u.RecoverySentAt = &now
-				u.RecoveryToken = crypto.GenerateTokenHash(u.GetEmail(), code)
+				u.RecoveryToken = crypto.GenerateTokenHash(ts.Config.JWT.Secret, u.GetEmail(), code)
 				req.NoError(ts.API.db.UpdateOnly(u, "recovery_token", "recovery_sent_at"))
 				req.NoError(models.CreateOneTimeToken(ts.API.db, u.ID, u.GetEmail(), u.RecoveryToken, models.RecoveryToken))
 			}
@@ -44,7 +58,7 @@ func (ts *VerifyTestSuite) TestOTPFailureWindow() {
 
 			issue()
 			now := time.Now()
-			u.ConfirmationToken = crypto.GenerateTokenHash(u.GetEmail(), "941368")
+			u.ConfirmationToken = crypto.GenerateTokenHash(ts.Config.JWT.Secret, u.GetEmail(), "941368")
 			u.ConfirmationSentAt = &now
 			req.NoError(ts.API.db.UpdateOnly(u, "confirmation_token", "confirmation_sent_at"))
 			req.NoError(models.CreateOneTimeToken(ts.API.db, u.ID, u.GetEmail(), u.ConfirmationToken, models.ConfirmationToken))
@@ -64,6 +78,13 @@ func (ts *VerifyTestSuite) TestOTPFailureWindow() {
 
 			issue()
 			assertInvalid(verifyEmailOTP(ts.API, kind, u.GetEmail(), code))
+			linkBody := fmt.Sprintf(`{"type":%q,"token_hash":%q}`, kind, u.RecoveryToken)
+			linkRequest := httptest.NewRequest(http.MethodPost, "/verify", strings.NewReader(linkBody))
+			linkRequest.Header.Set("Content-Type", "application/json")
+			linkResponse := httptest.NewRecorder()
+			ts.API.handler.ServeHTTP(linkResponse, linkRequest)
+			req.Equal(http.StatusForbidden, linkResponse.Code)
+			req.Equal("otp_expired", linkResponse.Header().Get("x-sb-error-code"))
 			req.NoError(ts.API.db.RawQuery("UPDATE sdx_otp_failed_attempts SET window_expires_at = ? WHERE user_id = ?", time.Now().Add(-time.Minute), u.ID).Exec())
 			req.Equal(http.StatusOK, verifyEmailOTP(ts.API, kind, u.GetEmail(), code).Code)
 		})
@@ -77,7 +98,7 @@ func (ts *VerifyTestSuite) TestOTPParallelFailures() {
 	req.NoError(err)
 	now := time.Now()
 	u.RecoverySentAt = &now
-	u.RecoveryToken = crypto.GenerateTokenHash(u.GetEmail(), code)
+	u.RecoveryToken = crypto.GenerateTokenHash(ts.Config.JWT.Secret, u.GetEmail(), code)
 	req.NoError(ts.API.db.UpdateOnly(u, "recovery_token", "recovery_sent_at"))
 	req.NoError(models.CreateOneTimeToken(ts.API.db, u.ID, u.GetEmail(), u.RecoveryToken, models.RecoveryToken))
 
@@ -105,10 +126,6 @@ func (ts *VerifyTestSuite) TestOTPParallelFailures() {
 func verifyEmailOTP(api *API, kind, email, code string) *httptest.ResponseRecorder {
 	body := fmt.Sprintf(`{"type":%q,"email":%q,"token":%q}`, kind, email, code)
 	r := httptest.NewRequest(http.MethodPost, "/verify", strings.NewReader(body))
-	r.RemoteAddr = "198.51.100.40:1234"
-	if kind == mail.RecoveryVerification {
-		r.RemoteAddr = "198.51.100.41:1234"
-	}
 	r.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	api.handler.ServeHTTP(w, r)

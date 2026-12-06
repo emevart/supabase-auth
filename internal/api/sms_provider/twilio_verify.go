@@ -2,6 +2,7 @@ package sms_provider
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -14,6 +15,8 @@ import (
 const (
 	verifyServiceApiBase = "https://verify.twilio.com/v2/Services/"
 )
+
+var ErrTwilioVerifyInvalidOTP = errors.New("Twilio Verify rejected the OTP")
 
 type TwilioVerifyProvider struct {
 	Config  *conf.TwilioVerifyProviderConfiguration
@@ -131,6 +134,9 @@ func (t *TwilioVerifyProvider) VerifyOTP(phone, code string) error {
 		return derr
 	}
 
+	if resp.Status == "pending" || resp.Status == "max_attempts_reached" {
+		return ErrTwilioVerifyInvalidOTP
+	}
 	if resp.Status != "approved" || !resp.Valid {
 		return fmt.Errorf("twilio verification error: %v %v", resp.ErrorMessage, resp.Status)
 	}

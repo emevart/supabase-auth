@@ -727,6 +727,8 @@ func (c *DatabaseEncryptionConfiguration) Validate() error {
 }
 
 type SecurityConfiguration struct {
+	OTPMaxFailedAttempts                  int                  `json:"otp_max_failed_attempts" envconfig:"OTP_MAX_FAILED_ATTEMPTS" default:"5"`
+	OTPFailedAttemptsWindow               time.Duration        `json:"otp_failed_attempts_window" envconfig:"OTP_FAILED_ATTEMPTS_WINDOW" default:"1h"`
 	Captcha                               CaptchaConfiguration `json:"captcha"`
 	RefreshTokenAlgorithmVersion          int                  `json:"refresh_token_algorithm_version" split_words:"true"`
 	RefreshTokenRotationEnabled           bool                 `json:"refresh_token_rotation_enabled" split_words:"true" default:"true"`
@@ -1245,6 +1247,15 @@ func (config *GlobalConfiguration) applyDefaultsJWTPrivateKey(privKey jwk.Key) e
 
 // Validate validates all of configuration.
 func (c *GlobalConfiguration) Validate() error {
+	if c.JWT.Secret == "" {
+		return errors.New("GOTRUE_JWT_SECRET must be non-empty for OTP token hashing")
+	}
+	if c.Security.OTPMaxFailedAttempts < 1 || c.Security.OTPMaxFailedAttempts > 2147483647 {
+		return errors.New("GOTRUE_SECURITY_OTP_MAX_FAILED_ATTEMPTS must be a positive 32-bit integer")
+	}
+	if c.Security.OTPFailedAttemptsWindow < time.Microsecond {
+		return errors.New("GOTRUE_SECURITY_OTP_FAILED_ATTEMPTS_WINDOW must be at least one microsecond")
+	}
 	validatables := []interface {
 		Validate() error
 	}{

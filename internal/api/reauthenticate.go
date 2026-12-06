@@ -1,11 +1,11 @@
 package api
 
 import (
+	"errors"
 	"net/http"
 
 	"github.com/supabase/auth/internal/api/apierrors"
 	"github.com/supabase/auth/internal/api/sms_provider"
-	"github.com/supabase/auth/internal/conf"
 	"github.com/supabase/auth/internal/crypto"
 	"github.com/supabase/auth/internal/models"
 	"github.com/supabase/auth/internal/storage"
@@ -67,33 +67,46 @@ func (a *API) Reauthenticate(w http.ResponseWriter, r *http.Request) error {
 }
 
 // verifyReauthentication checks if the nonce provided is valid
-func (a *API) verifyReauthentication(nonce string, tx *storage.Connection, config *conf.GlobalConfiguration, user *models.User) error {
-	if user.ReauthenticationToken == "" || user.ReauthenticationSentAt == nil {
-		return apierrors.NewUnprocessableEntityError(apierrors.ErrorCodeReauthenticationNotValid, InvalidNonceMessage)
-	}
-	var isValid bool
-	if user.GetEmail() != "" {
-		tokenHash := crypto.GenerateTokenHash(user.GetEmail(), nonce)
-		isValid = isOtpValid(tokenHash, user.ReauthenticationToken, user.ReauthenticationSentAt, config.Mailer.OtpExp)
-	} else if user.GetPhone() != "" {
-		if config.Sms.IsTwilioVerifyProvider() {
-			smsProvider, _ := sms_provider.GetSmsProvider(*config)
-			if err := smsProvider.(*sms_provider.TwilioVerifyProvider).VerifyOTP(string(user.Phone), nonce); err != nil {
-				return apierrors.NewForbiddenError(apierrors.ErrorCodeOTPExpired, "Token has expired or is invalid").WithInternalError(err)
-			}
-			return nil
-		} else {
-			tokenHash := crypto.GenerateTokenHash(user.GetPhone(), nonce)
-			isValid = isOtpValid(tokenHash, user.ReauthenticationToken, user.ReauthenticationSentAt, config.Sms.OtpExp)
+func (a *API) verifyReauthentication(nonce string, db *storage.Connection, user *models.User) error {
+	config := a.config
+	err := db.Transaction(func(tx *storage.Connection) error {
+		locked, err := models.LockUserForOTP(tx, user.ID)
+		if err != nil {
+			return apierrors.NewInternalServerError("Database error locking user for reauthentication").WithInternalError(err)
 		}
-	} else {
-		return apierrors.NewUnprocessableEntityError(apierrors.ErrorCodeReauthenticationNotValid, "Reauthentication requires an email or a phone number")
+		invalidNonce := apierrors.NewUnprocessableEntityError(apierrors.ErrorCodeReauthenticationNotValid, InvalidNonceMessage)
+		address, expiration := locked.GetEmail(), config.Mailer.OtpExp
+		twilioVerify := address == "" && !config.Hook.SendSMS.Enabled && config.Sms.IsTwilioVerifyProvider()
+		if address == "" {
+			address, expiration = locked.GetPhone(), config.Sms.OtpExp
+		}
+		if twilioVerify {
+			invalidNonce = apierrors.NewForbiddenError(apierrors.ErrorCodeOTPExpired, "Token has expired or is invalid")
+		}
+		if err := a.checkOTPBlock(tx, locked, invalidNonce); err != nil {
+			return err
+		}
+		if address == "" || !isActiveOTP(locked.ReauthenticationToken, locked.ReauthenticationSentAt, expiration) {
+			return invalidNonce
+		}
+		if twilioVerify {
+			smsProvider, err := sms_provider.GetSmsProvider(*config)
+			if err != nil {
+				return apierrors.NewInternalServerError("Unable to get SMS provider").WithInternalError(err)
+			}
+			if err := smsProvider.(*sms_provider.TwilioVerifyProvider).VerifyOTP(address, nonce); err != nil {
+				return a.rejectOTP(tx, locked, errors.Is(err, sms_provider.ErrTwilioVerifyInvalidOTP), invalidNonce.WithInternalError(err))
+			}
+		} else if !matchesOTPHash(crypto.GenerateTokenHash(config.JWT.Secret, address, nonce), locked.ReauthenticationToken) {
+			return a.rejectOTP(tx, locked, true, invalidNonce)
+		}
+		if err := locked.ConfirmReauthentication(tx); err != nil {
+			return apierrors.NewInternalServerError("Error during reauthentication").WithInternalError(err)
+		}
+		return resetOTPFailures(tx, locked)
+	})
+	if rejected, ok := err.(*storage.CommitWithError); ok {
+		return rejected.Cause()
 	}
-	if !isValid {
-		return apierrors.NewUnprocessableEntityError(apierrors.ErrorCodeReauthenticationNotValid, InvalidNonceMessage)
-	}
-	if err := user.ConfirmReauthentication(tx); err != nil {
-		return apierrors.NewInternalServerError("Error during reauthentication").WithInternalError(err)
-	}
-	return nil
+	return err
 }
