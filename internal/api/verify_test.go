@@ -299,7 +299,7 @@ func (ts *VerifyTestSuite) TestExpiredConfirmationToken() {
 
 	u, err := models.FindUserByEmailAndAudience(ts.API.db, "test@example.com", ts.Config.JWT.Aud)
 	require.NoError(ts.T(), err)
-	u.ConfirmationToken = "asdf3"
+	u.ConfirmationToken = crypto.GenerateTokenHash(ts.Config.JWT.Secret, u.GetEmail(), "942735")
 	sentTime := time.Now().Add(-48 * time.Hour)
 	u.ConfirmationSentAt = &sentTime
 	require.NoError(ts.T(), ts.API.db.Update(u))
@@ -449,7 +449,7 @@ func (ts *VerifyTestSuite) TestExpiredRecoveryToken() {
 
 	u, err := models.FindUserByEmailAndAudience(ts.API.db, "test@example.com", ts.Config.JWT.Aud)
 	require.NoError(ts.T(), err)
-	u.RecoveryToken = "asdf3"
+	u.RecoveryToken = crypto.GenerateTokenHash(ts.Config.JWT.Secret, u.GetEmail(), "942735")
 	sentTime := time.Now().Add(-48 * time.Hour)
 	u.RecoverySentAt = &sentTime
 	require.NoError(ts.T(), ts.API.db.Update(u))
@@ -691,7 +691,7 @@ func (ts *VerifyTestSuite) TestVerifySignupWithRedirectURLContainedPath() {
 			// set verify token to user as it actual do in magic link method
 			u, err := models.FindUserByEmailAndAudience(ts.API.db, "test@example.com", ts.Config.JWT.Aud)
 			require.NoError(ts.T(), err)
-			u.ConfirmationToken = "someToken"
+			u.ConfirmationToken = crypto.GenerateTokenHash(ts.Config.JWT.Secret, u.GetEmail(), "942735")
 			sendTime := time.Now().Add(time.Hour)
 			u.ConfirmationSentAt = &sendTime
 			require.NoError(ts.T(), ts.API.db.Update(u))
@@ -733,7 +733,7 @@ func (ts *VerifyTestSuite) TestVerifyPKCEOTP() {
 			desc: "Verify user on signup",
 			payload: &VerifyParams{
 				Type:  "signup",
-				Token: "pkce_confirmation_token",
+				Token: PKCEPrefix + crypto.GenerateTokenHash(ts.Config.JWT.Secret, u.GetEmail(), "275048"),
 			},
 			authenticationMethod: models.EmailSignup,
 		},
@@ -741,7 +741,7 @@ func (ts *VerifyTestSuite) TestVerifyPKCEOTP() {
 			desc: "Verify magiclink",
 			payload: &VerifyParams{
 				Type:  "magiclink",
-				Token: "pkce_recovery_token",
+				Token: PKCEPrefix + crypto.GenerateTokenHash(ts.Config.JWT.Secret, u.GetEmail(), "563890"),
 			},
 			authenticationMethod: models.MagicLink,
 		},
@@ -752,8 +752,12 @@ func (ts *VerifyTestSuite) TestVerifyPKCEOTP() {
 			// since the test user is the same, the tokens are being cleared after each successful verification attempt
 			// so we create them on each run
 			if c.payload.Type == "signup" {
+				u.ConfirmationToken = c.payload.Token
+				require.NoError(ts.T(), ts.API.db.UpdateOnly(u, "confirmation_token"))
 				require.NoError(ts.T(), models.CreateOneTimeToken(ts.API.db, u.ID, u.GetEmail(), c.payload.Token, models.ConfirmationToken))
 			} else if c.payload.Type == "magiclink" {
+				u.RecoveryToken = c.payload.Token
+				require.NoError(ts.T(), ts.API.db.UpdateOnly(u, "recovery_token"))
 				require.NoError(ts.T(), models.CreateOneTimeToken(ts.API.db, u.ID, u.GetEmail(), c.payload.Token, models.RecoveryToken))
 			}
 
@@ -786,10 +790,10 @@ func (ts *VerifyTestSuite) TestVerifyPKCEOTP() {
 func (ts *VerifyTestSuite) TestVerifyBannedUser() {
 	u, err := models.FindUserByEmailAndAudience(ts.API.db, "test@example.com", ts.Config.JWT.Aud)
 	require.NoError(ts.T(), err)
-	u.ConfirmationToken = "confirmation_token"
-	u.RecoveryToken = "recovery_token"
-	u.EmailChangeTokenCurrent = "current_email_change_token"
-	u.EmailChangeTokenNew = "new_email_change_token"
+	u.ConfirmationToken = crypto.GenerateTokenHash(ts.Config.JWT.Secret, u.GetEmail(), "571098")
+	u.RecoveryToken = crypto.GenerateTokenHash(ts.Config.JWT.Secret, u.GetEmail(), "193421")
+	u.EmailChangeTokenCurrent = crypto.GenerateTokenHash(ts.Config.JWT.Secret, u.GetEmail(), "983420")
+	u.EmailChangeTokenNew = crypto.GenerateTokenHash(ts.Config.JWT.Secret, "new@example.com", "376521")
 	t := time.Now()
 	u.ConfirmationSentAt = &t
 	u.RecoverySentAt = &t
@@ -897,7 +901,7 @@ func (ts *VerifyTestSuite) TestVerifyValidOtp() {
 			},
 			expected: expected{
 				code:      http.StatusOK,
-				tokenHash: crypto.GenerateTokenHash(u.GetPhone(), "123456"),
+				tokenHash: crypto.GenerateTokenHash(ts.Config.JWT.Secret, u.GetPhone(), "123456"),
 			},
 		},
 		{
@@ -910,7 +914,7 @@ func (ts *VerifyTestSuite) TestVerifyValidOtp() {
 			},
 			expected: expected{
 				code:      http.StatusOK,
-				tokenHash: crypto.GenerateTokenHash(u.GetEmail(), "123456"),
+				tokenHash: crypto.GenerateTokenHash(ts.Config.JWT.Secret, u.GetEmail(), "123456"),
 			},
 		},
 		{
@@ -918,11 +922,11 @@ func (ts *VerifyTestSuite) TestVerifyValidOtp() {
 			sentTime: time.Now(),
 			body: map[string]interface{}{
 				"type":       mail.SignupVerification,
-				"token_hash": crypto.GenerateTokenHash(u.GetEmail(), "123456"),
+				"token_hash": crypto.GenerateTokenHash(ts.Config.JWT.Secret, u.GetEmail(), "123456"),
 			},
 			expected: expected{
 				code:      http.StatusOK,
-				tokenHash: crypto.GenerateTokenHash(u.GetEmail(), "123456"),
+				tokenHash: crypto.GenerateTokenHash(ts.Config.JWT.Secret, u.GetEmail(), "123456"),
 			},
 		},
 		{
@@ -935,7 +939,7 @@ func (ts *VerifyTestSuite) TestVerifyValidOtp() {
 			},
 			expected: expected{
 				code:      http.StatusOK,
-				tokenHash: crypto.GenerateTokenHash(u.GetEmail(), "123456"),
+				tokenHash: crypto.GenerateTokenHash(ts.Config.JWT.Secret, u.GetEmail(), "123456"),
 			},
 		},
 		{
@@ -948,7 +952,7 @@ func (ts *VerifyTestSuite) TestVerifyValidOtp() {
 			},
 			expected: expected{
 				code:      http.StatusOK,
-				tokenHash: crypto.GenerateTokenHash(u.GetEmail(), "123456"),
+				tokenHash: crypto.GenerateTokenHash(ts.Config.JWT.Secret, u.GetEmail(), "123456"),
 			},
 		},
 		{
@@ -961,7 +965,7 @@ func (ts *VerifyTestSuite) TestVerifyValidOtp() {
 			},
 			expected: expected{
 				code:      http.StatusOK,
-				tokenHash: crypto.GenerateTokenHash(u.GetEmail(), "123456"),
+				tokenHash: crypto.GenerateTokenHash(ts.Config.JWT.Secret, u.GetEmail(), "123456"),
 			},
 		},
 		{
@@ -974,7 +978,7 @@ func (ts *VerifyTestSuite) TestVerifyValidOtp() {
 			},
 			expected: expected{
 				code:      http.StatusOK,
-				tokenHash: crypto.GenerateTokenHash(u.EmailChange, "123456"),
+				tokenHash: crypto.GenerateTokenHash(ts.Config.JWT.Secret, u.EmailChange, "123456"),
 			},
 		},
 		{
@@ -987,7 +991,7 @@ func (ts *VerifyTestSuite) TestVerifyValidOtp() {
 			},
 			expected: expected{
 				code:      http.StatusOK,
-				tokenHash: crypto.GenerateTokenHash(u.PhoneChange, "123456"),
+				tokenHash: crypto.GenerateTokenHash(ts.Config.JWT.Secret, u.PhoneChange, "123456"),
 			},
 		},
 		{
@@ -995,11 +999,11 @@ func (ts *VerifyTestSuite) TestVerifyValidOtp() {
 			sentTime: time.Now(),
 			body: map[string]interface{}{
 				"type":       mail.EmailChangeVerification,
-				"token_hash": crypto.GenerateTokenHash(u.EmailChange, "123456"),
+				"token_hash": crypto.GenerateTokenHash(ts.Config.JWT.Secret, u.EmailChange, "123456"),
 			},
 			expected: expected{
 				code:      http.StatusOK,
-				tokenHash: crypto.GenerateTokenHash(u.EmailChange, "123456"),
+				tokenHash: crypto.GenerateTokenHash(ts.Config.JWT.Secret, u.EmailChange, "123456"),
 			},
 		},
 		{
@@ -1007,11 +1011,11 @@ func (ts *VerifyTestSuite) TestVerifyValidOtp() {
 			sentTime: time.Now(),
 			body: map[string]interface{}{
 				"type":       mail.EmailOTPVerification,
-				"token_hash": crypto.GenerateTokenHash(u.GetEmail(), "123456"),
+				"token_hash": crypto.GenerateTokenHash(ts.Config.JWT.Secret, u.GetEmail(), "123456"),
 			},
 			expected: expected{
 				code:      http.StatusOK,
-				tokenHash: crypto.GenerateTokenHash(u.GetEmail(), "123456"),
+				tokenHash: crypto.GenerateTokenHash(ts.Config.JWT.Secret, u.GetEmail(), "123456"),
 			},
 		},
 	}
@@ -1034,7 +1038,7 @@ func (ts *VerifyTestSuite) TestVerifyValidOtp() {
 
 			require.NoError(ts.T(), models.CreateOneTimeToken(ts.API.db, u.ID, "relates_to not used", u.ConfirmationToken, models.ConfirmationToken))
 			require.NoError(ts.T(), models.CreateOneTimeToken(ts.API.db, u.ID, "relates_to not used", u.RecoveryToken, models.RecoveryToken))
-			require.NoError(ts.T(), models.CreateOneTimeToken(ts.API.db, u.ID, "relates_to not used", u.EmailChangeTokenNew, models.EmailChangeTokenNew))
+			require.NoError(ts.T(), models.CreateOneTimeToken(ts.API.db, u.ID, u.EmailChange, u.EmailChangeTokenNew, models.EmailChangeTokenNew))
 			require.NoError(ts.T(), models.CreateOneTimeToken(ts.API.db, u.ID, "relates_to not used", u.PhoneChangeToken, models.PhoneChangeToken))
 
 			require.NoError(ts.T(), ts.API.db.Update(u))
@@ -1061,8 +1065,8 @@ func (ts *VerifyTestSuite) TestSecureEmailChangeWithTokenHash() {
 	u.EmailChange = "new@example.com"
 	require.NoError(ts.T(), ts.API.db.Update(u))
 
-	currentEmailChangeToken := crypto.GenerateTokenHash(string(u.Email), "123456")
-	newEmailChangeToken := crypto.GenerateTokenHash(u.EmailChange, "123456")
+	currentEmailChangeToken := crypto.GenerateTokenHash(ts.Config.JWT.Secret, string(u.Email), "123456")
+	newEmailChangeToken := crypto.GenerateTokenHash(ts.Config.JWT.Secret, u.EmailChange, "123456")
 
 	cases := []struct {
 		desc                   string
@@ -1447,7 +1451,7 @@ func (ts *VerifyTestSuite) TestVerifyPhoneChangeSendsNotificationEmailEnabled() 
 		"phone": u.PhoneChange,
 	}
 	sentTime := time.Now()
-	expectedTokenHash := crypto.GenerateTokenHash(u.PhoneChange, "123456")
+	expectedTokenHash := crypto.GenerateTokenHash(ts.Config.JWT.Secret, u.PhoneChange, "123456")
 
 	// Get the mock mailer and reset it
 	mockMailer, ok := ts.Mailer.(*mockclient.MockMailer)
@@ -1497,7 +1501,7 @@ func (ts *VerifyTestSuite) TestVerifyPhoneChangeSendsNotificationEmailEnabled_No
 		"phone": u.PhoneChange,
 	}
 	sentTime := time.Now()
-	expectedTokenHash := crypto.GenerateTokenHash(u.PhoneChange, "123456")
+	expectedTokenHash := crypto.GenerateTokenHash(ts.Config.JWT.Secret, u.PhoneChange, "123456")
 
 	// Get the mock mailer and reset it
 	mockMailer, ok := ts.Mailer.(*mockclient.MockMailer)
@@ -1544,7 +1548,7 @@ func (ts *VerifyTestSuite) TestVerifyPhoneChangeSendsNotificationEmailDisabled()
 		"phone": u.PhoneChange,
 	}
 	sentTime := time.Now()
-	expectedTokenHash := crypto.GenerateTokenHash(u.PhoneChange, "123456")
+	expectedTokenHash := crypto.GenerateTokenHash(ts.Config.JWT.Secret, u.PhoneChange, "123456")
 
 	// Get the mock mailer and reset it
 	mockMailer, ok := ts.Mailer.(*mockclient.MockMailer)

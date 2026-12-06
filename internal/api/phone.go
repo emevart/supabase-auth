@@ -123,7 +123,7 @@ func (a *API) sendPhoneConfirmation(r *http.Request, tx *storage.Connection, use
 		}
 	}
 
-	*token = crypto.GenerateTokenHash(phone, otp)
+	*token = crypto.GenerateTokenHash(a.config.JWT.Secret, phone, otp)
 
 	switch otpType {
 	case phoneConfirmationOtp:
