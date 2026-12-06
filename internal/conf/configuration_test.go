@@ -1253,6 +1253,27 @@ func TestLoading(t *testing.T) {
 	}
 }
 
+func TestOTPConfiguration(t *testing.T) {
+	t.Setenv("GOTRUE_SITE_URL", "http://localhost:8080")
+	t.Setenv("GOTRUE_DB_DRIVER", "postgres")
+	t.Setenv("GOTRUE_DB_DATABASE_URL", "fake")
+	t.Setenv("GOTRUE_JWT_SECRET", "fixture")
+	t.Setenv("API_EXTERNAL_URL", "http://localhost:9999")
+	t.Setenv("GOTRUE_SECURITY_OTP_MAX_FAILED_ATTEMPTS", "3")
+	t.Setenv("GOTRUE_SECURITY_OTP_FAILED_ATTEMPTS_WINDOW", "20m")
+	config, err := LoadGlobalFromEnv()
+	require.NoError(t, err)
+	require.Equal(t, 3, config.Security.OTPMaxFailedAttempts)
+	require.Equal(t, 20*time.Minute, config.Security.OTPFailedAttemptsWindow)
+
+	t.Setenv("GOTRUE_SECURITY_OTP_MAX_FAILED_ATTEMPTS", "0")
+	_, err = LoadGlobalFromEnv()
+	require.ErrorContains(t, err, "GOTRUE_SECURITY_OTP_MAX_FAILED_ATTEMPTS")
+
+	config.JWT.Secret = ""
+	require.ErrorContains(t, config.Validate(), "GOTRUE_JWT_SECRET")
+}
+
 func TestVKProviderEnvironment(t *testing.T) {
 	t.Setenv("GOTRUE_SITE_URL", "http://localhost:8080")
 	t.Setenv("GOTRUE_DB_DRIVER", "postgres")

@@ -48,10 +48,10 @@ const OTPTokenHashLength = sha256.Size * 2
 
 func GenerateTokenHash(jwtSecret, emailOrPhone, otp string) string {
 	derivation := hmac.New(sha256.New, []byte(jwtSecret))
-	derivation.Write([]byte("sdx-otp-token-hash-v1"))
+	_, _ = derivation.Write([]byte("sdx-otp-token-hash-v1"))
 	mac := hmac.New(sha256.New, derivation.Sum(nil))
-	mac.Write([]byte(emailOrPhone))
-	mac.Write([]byte(otp))
+	_, _ = mac.Write([]byte(emailOrPhone))
+	_, _ = mac.Write([]byte(otp))
 	return hex.EncodeToString(mac.Sum(nil))
 }
 

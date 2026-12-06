@@ -1247,15 +1247,6 @@ func (config *GlobalConfiguration) applyDefaultsJWTPrivateKey(privKey jwk.Key) e
 
 // Validate validates all of configuration.
 func (c *GlobalConfiguration) Validate() error {
-	if c.JWT.Secret == "" {
-		return errors.New("GOTRUE_JWT_SECRET must be non-empty for OTP token hashing")
-	}
-	if c.Security.OTPMaxFailedAttempts < 1 || c.Security.OTPMaxFailedAttempts > 2147483647 {
-		return errors.New("GOTRUE_SECURITY_OTP_MAX_FAILED_ATTEMPTS must be a positive 32-bit integer")
-	}
-	if c.Security.OTPFailedAttemptsWindow < time.Microsecond {
-		return errors.New("GOTRUE_SECURITY_OTP_FAILED_ATTEMPTS_WINDOW must be at least one microsecond")
-	}
 	validatables := []interface {
 		Validate() error
 	}{
@@ -1278,6 +1269,15 @@ func (c *GlobalConfiguration) Validate() error {
 		}
 	}
 
+	if c.JWT.Secret == "" {
+		return errors.New("GOTRUE_JWT_SECRET must be non-empty for OTP token hashing")
+	}
+	if c.Security.OTPMaxFailedAttempts < 1 || c.Security.OTPMaxFailedAttempts > 2147483647 {
+		return errors.New("GOTRUE_SECURITY_OTP_MAX_FAILED_ATTEMPTS must be a positive 32-bit integer")
+	}
+	if c.Security.OTPFailedAttemptsWindow < time.Microsecond {
+		return errors.New("GOTRUE_SECURITY_OTP_FAILED_ATTEMPTS_WINDOW must be at least one microsecond")
+	}
 	return nil
 }
 
