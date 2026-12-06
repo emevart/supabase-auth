@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/suite"
 	"github.com/supabase/auth/internal/api/apierrors"
 	"github.com/supabase/auth/internal/conf"
+	"github.com/supabase/auth/internal/crypto"
 	"github.com/supabase/auth/internal/models"
 )
 
@@ -125,10 +126,10 @@ func (ts *SignupTestSuite) TestSignupTwice() {
 
 func (ts *SignupTestSuite) TestVerifySignup() {
 	user, err := models.NewUser("123456789", "test@example.com", "testing", ts.Config.JWT.Aud, nil)
-	user.ConfirmationToken = "asdf3"
+	require.NoError(ts.T(), err)
+	user.ConfirmationToken = crypto.GenerateTokenHash(ts.Config.JWT.Secret, user.GetEmail(), "942735")
 	now := time.Now()
 	user.ConfirmationSentAt = &now
-	require.NoError(ts.T(), err)
 	require.NoError(ts.T(), ts.API.db.Create(user))
 	require.NoError(ts.T(), models.CreateOneTimeToken(ts.API.db, user.ID, user.GetEmail(), user.ConfirmationToken, models.ConfirmationToken))
 

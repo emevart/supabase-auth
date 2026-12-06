@@ -177,3 +177,9 @@ func TestSecureToken(t *testing.T) {
 	assert.Equal(t, len(SecureAlphanumeric(22)), 22)
 	assert.Equal(t, len(SecureAlphanumeric(7)), 8)
 }
+func TestOTPTokenHashFormat(t *testing.T) {
+	hash := GenerateTokenHash("test-key-a", "fixture@example.com", "490862")
+	assert.Len(t, hash, 64)
+	assert.Equal(t, hash, GenerateTokenHash("test-key-a", "fixture@example.com", "490862"))
+	assert.NotEqual(t, hash, GenerateTokenHash("test-key-b", "fixture@example.com", "490862"))
+}

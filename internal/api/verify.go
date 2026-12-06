@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"crypto/subtle"
 	"errors"
 	"net/http"
 	"net/url"
@@ -70,13 +71,13 @@ func (p *VerifyParams) Validate(r *http.Request, a *API) error {
 				if err != nil {
 					return err
 				}
-				p.TokenHash = crypto.GenerateTokenHash(p.Phone, p.Token)
+				p.TokenHash = crypto.GenerateTokenHash(a.config.JWT.Secret, p.Phone, p.Token)
 			} else if isEmailOtpVerification(p) {
 				p.Email, err = a.validateEmail(p.Email)
 				if err != nil {
 					return apierrors.NewUnprocessableEntityError(apierrors.ErrorCodeValidationFailed, "Invalid email format").WithInternalError(err)
 				}
-				p.TokenHash = crypto.GenerateTokenHash(p.Email, p.Token)
+				p.TokenHash = crypto.GenerateTokenHash(a.config.JWT.Secret, p.Email, p.Token)
 			} else {
 				return apierrors.NewBadRequestError(apierrors.ErrorCodeValidationFailed, "Only an email address or phone number should be provided on verify")
 			}
@@ -288,6 +289,9 @@ func (a *API) verifyPost(w http.ResponseWriter, r *http.Request, params *VerifyP
 		}
 		return nil
 	})
+	if rejected, ok := err.(*storage.CommitWithError); ok {
+		return rejected.Cause()
+	}
 	if err != nil {
 		return err
 	}
@@ -551,24 +555,14 @@ func (a *API) emailChangeVerify(r *http.Request, conn *storage.Connection, param
 		user.EmailChangeConfirmStatus == zeroConfirmation &&
 		user.GetEmail() != "" {
 		err := conn.Transaction(func(tx *storage.Connection) error {
-			currentOTT, terr := models.FindOneTimeToken(tx, params.TokenHash, models.EmailChangeTokenCurrent)
-			if terr != nil && !models.IsNotFoundError(terr) {
-				return terr
-			}
-
-			newOTT, terr := models.FindOneTimeToken(tx, params.TokenHash, models.EmailChangeTokenNew)
-			if terr != nil && !models.IsNotFoundError(terr) {
-				return terr
-			}
-
 			user.EmailChangeConfirmStatus = singleConfirmation
 
-			if params.Token == user.EmailChangeTokenCurrent || params.TokenHash == user.EmailChangeTokenCurrent || (currentOTT != nil && params.TokenHash == currentOTT.TokenHash) {
+			if otpHashesEqual(strings.TrimPrefix(params.TokenHash, PKCEPrefix), strings.TrimPrefix(user.EmailChangeTokenCurrent, PKCEPrefix)) {
 				user.EmailChangeTokenCurrent = ""
 				if terr := models.ClearOneTimeTokenForUser(tx, user.ID, models.EmailChangeTokenCurrent); terr != nil {
 					return terr
 				}
-			} else if params.Token == user.EmailChangeTokenNew || params.TokenHash == user.EmailChangeTokenNew || (newOTT != nil && params.TokenHash == newOTT.TokenHash) {
+			} else if otpHashesEqual(strings.TrimPrefix(params.TokenHash, PKCEPrefix), strings.TrimPrefix(user.EmailChangeTokenNew, PKCEPrefix)) {
 				user.EmailChangeTokenNew = ""
 				if terr := models.ClearOneTimeTokenForUser(tx, user.ID, models.EmailChangeTokenNew); terr != nil {
 					return terr
@@ -644,57 +638,88 @@ func (a *API) emailChangeVerify(r *http.Request, conn *storage.Connection, param
 
 func (a *API) verifyTokenHash(conn *storage.Connection, params *VerifyParams) (*models.User, error) {
 	config := a.config
+	invalidLink := apierrors.NewForbiddenError(apierrors.ErrorCodeOTPExpired, "Email link is invalid or has expired")
 
-	var user *models.User
-	var err error
+	var tokenTypes []models.OneTimeTokenType
 	switch params.Type {
 	case mail.EmailOTPVerification:
-		// need to find user by confirmation token or recovery token with the token hash
-		user, err = models.FindUserByConfirmationOrRecoveryToken(conn, params.TokenHash)
+		tokenTypes = []models.OneTimeTokenType{models.ConfirmationToken, models.RecoveryToken}
 	case mail.SignupVerification, mail.InviteVerification:
-		user, err = models.FindUserByConfirmationToken(conn, params.TokenHash)
+		tokenTypes = []models.OneTimeTokenType{models.ConfirmationToken}
 	case mail.RecoveryVerification, mail.MagicLinkVerification:
-		user, err = models.FindUserByRecoveryToken(conn, params.TokenHash)
+		tokenTypes = []models.OneTimeTokenType{models.RecoveryToken}
 	case mail.EmailChangeVerification:
-		user, err = models.FindUserByEmailChangeToken(conn, params.TokenHash)
+		tokenTypes = []models.OneTimeTokenType{models.EmailChangeTokenCurrent, models.EmailChangeTokenNew}
 	default:
 		return nil, apierrors.NewBadRequestError(apierrors.ErrorCodeValidationFailed, "Invalid email verification type")
 	}
 
+	// Legacy SHA-224 links must fail even while their rows are still present.
+	if len(strings.TrimPrefix(params.TokenHash, PKCEPrefix)) != crypto.OTPTokenHashLength {
+		return nil, invalidLink
+	}
+	ott, err := models.FindOneTimeToken(conn, params.TokenHash, tokenTypes...)
 	if err != nil {
 		if models.IsNotFoundError(err) {
-			return nil, apierrors.NewForbiddenError(apierrors.ErrorCodeOTPExpired, "Email link is invalid or has expired").WithInternalError(err)
+			return nil, invalidLink.WithInternalError(err)
 		}
 		return nil, apierrors.NewInternalServerError("Database error finding user from email link").WithInternalError(err)
+	}
+	user, err := models.LockUserForOTP(conn, ott.UserID)
+	if err != nil {
+		if models.IsNotFoundError(err) {
+			return nil, invalidLink.WithInternalError(err)
+		}
+		return nil, apierrors.NewInternalServerError("Database error locking user for email link").WithInternalError(err)
+	}
+	if err := a.checkOTPBlock(conn, user, invalidLink); err != nil {
+		return nil, err
 	}
 
 	if user.IsBanned() {
 		return nil, apierrors.NewForbiddenError(apierrors.ErrorCodeUserBanned, "User is banned")
 	}
+	// Other account operations can revoke the token row without clearing its
+	// legacy users column. Check that the row is still current under the lock.
+	currentToken, err := models.FindOneTimeToken(conn, params.TokenHash, ott.TokenType)
+	if err != nil {
+		if models.IsNotFoundError(err) {
+			return nil, invalidLink
+		}
+		return nil, apierrors.NewInternalServerError("Database error checking email link").WithInternalError(err)
+	}
+	if currentToken.ID != ott.ID {
+		return nil, invalidLink
+	}
 
-	var isExpired bool
+	var sentAt *time.Time
+	var expected string
 	switch params.Type {
 	case mail.EmailOTPVerification:
-		sentAt := user.ConfirmationSentAt
-		params.Type = "signup"
-		if user.RecoveryToken == params.TokenHash {
-			sentAt = user.RecoverySentAt
-			params.Type = "magiclink"
+		if otpHashesEqual(params.TokenHash, user.RecoveryToken) {
+			expected, sentAt, params.Type = user.RecoveryToken, user.RecoverySentAt, mail.MagicLinkVerification
+		} else {
+			expected, sentAt, params.Type = user.ConfirmationToken, user.ConfirmationSentAt, mail.SignupVerification
 		}
-		isExpired = isOtpExpired(sentAt, config.Mailer.OtpExp)
 	case mail.SignupVerification, mail.InviteVerification:
-		isExpired = isOtpExpired(user.ConfirmationSentAt, config.Mailer.OtpExp)
+		expected, sentAt = user.ConfirmationToken, user.ConfirmationSentAt
 	case mail.RecoveryVerification, mail.MagicLinkVerification:
-		isExpired = isOtpExpired(user.RecoverySentAt, config.Mailer.OtpExp)
+		expected, sentAt = user.RecoveryToken, user.RecoverySentAt
 	case mail.EmailChangeVerification:
-		isExpired = isOtpExpired(user.EmailChangeSentAt, config.Mailer.OtpExp)
+		sentAt = user.EmailChangeSentAt
+		expected = user.EmailChangeTokenNew
+		if ott.TokenType == models.EmailChangeTokenCurrent {
+			expected = user.EmailChangeTokenCurrent
+		}
 	}
 
-	if isExpired {
-		return nil, apierrors.NewForbiddenError(apierrors.ErrorCodeOTPExpired, "Email link is invalid or has expired").WithInternalMessage("email link has expired")
+	// The indexed lookup precedes the lock. Recheck the token against the fresh
+	// user row so a concurrent verification or resend cannot leave it usable.
+	if isOtpExpired(sentAt, config.Mailer.OtpExp) || !otpHashesEqual(params.TokenHash, expected) {
+		return nil, invalidLink
 	}
 
-	return user, nil
+	return user, resetOTPFailures(conn, user)
 }
 
 // verifyUserAndToken verifies the token associated to the user based on the verify type
@@ -711,54 +736,64 @@ func (a *API) verifyUserAndToken(conn *storage.Connection, params *VerifyParams,
 	case smsVerification:
 		user, err = models.FindUserByPhoneAndAudience(conn, params.Phone, aud)
 	case mail.EmailChangeVerification:
-		// Since the email change could be trigger via the implicit or PKCE flow,
-		// the query used has to also check if the token saved in the db contains the pkce_ prefix
-		user, err = models.FindUserForEmailChange(conn, params.Email, tokenHash, aud, config.Mailer.SecureEmailChangeEnabled)
+		user, err = models.FindUserByEmailChangeAddress(conn, params.Email, aud, config.Mailer.SecureEmailChangeEnabled,
+			time.Now().Add(-time.Second*time.Duration(config.Mailer.OtpExp))) // #nosec G115
 	default:
 		user, err = models.FindUserByEmailAndAudience(conn, params.Email, aud)
 	}
 
+	if err == nil {
+		user, err = models.LockUserForOTP(conn, user.ID)
+	}
+	invalidOTP := apierrors.NewForbiddenError(apierrors.ErrorCodeOTPExpired, "Token has expired or is invalid")
 	if err != nil {
 		if models.IsNotFoundError(err) {
-			return nil, apierrors.NewForbiddenError(apierrors.ErrorCodeOTPExpired, "Token has expired or is invalid").WithInternalError(err)
+			return nil, invalidOTP.WithInternalError(err)
 		}
 		return nil, apierrors.NewInternalServerError("Database error finding user").WithInternalError(err)
+	}
+	if err := a.checkOTPBlock(conn, user, invalidOTP); err != nil {
+		return nil, err
 	}
 
 	if user.IsBanned() {
 		return nil, apierrors.NewForbiddenError(apierrors.ErrorCodeUserBanned, "User is banned")
 	}
 
-	var isValid bool
+	var isValid, isActive bool
 
-	smsProvider, _ := sms_provider.GetSmsProvider(*config)
 	switch params.Type {
 	case mail.EmailOTPVerification:
+		if !strings.EqualFold(user.GetEmail(), params.Email) {
+			return nil, invalidOTP
+		}
 		// if the type is emailOTPVerification, we'll check both the confirmation_token and recovery_token columns
-		if isOtpValid(tokenHash, user.ConfirmationToken, user.ConfirmationSentAt, config.Mailer.OtpExp) {
+		confirmationActive := isActiveOTP(user.ConfirmationToken, user.ConfirmationSentAt, config.Mailer.OtpExp)
+		recoveryActive := isActiveOTP(user.RecoveryToken, user.RecoverySentAt, config.Mailer.OtpExp)
+		isActive = confirmationActive || recoveryActive
+		if confirmationActive && matchesOTPHash(tokenHash, user.ConfirmationToken) {
 			isValid = true
 			params.Type = mail.SignupVerification
-		} else if isOtpValid(tokenHash, user.RecoveryToken, user.RecoverySentAt, config.Mailer.OtpExp) {
+		} else if recoveryActive && matchesOTPHash(tokenHash, user.RecoveryToken) {
 			isValid = true
 			params.Type = mail.MagicLinkVerification
-		} else {
-			isValid = false
 		}
 	case mail.SignupVerification, mail.InviteVerification:
-		isValid = isOtpValid(tokenHash, user.ConfirmationToken, user.ConfirmationSentAt, config.Mailer.OtpExp)
+		isActive = strings.EqualFold(user.GetEmail(), params.Email) && isActiveOTP(user.ConfirmationToken, user.ConfirmationSentAt, config.Mailer.OtpExp)
+		isValid = isActive && matchesOTPHash(tokenHash, user.ConfirmationToken)
 	case mail.RecoveryVerification, mail.MagicLinkVerification:
-		isValid = isOtpValid(tokenHash, user.RecoveryToken, user.RecoverySentAt, config.Mailer.OtpExp)
+		isActive = strings.EqualFold(user.GetEmail(), params.Email) && isActiveOTP(user.RecoveryToken, user.RecoverySentAt, config.Mailer.OtpExp)
+		isValid = isActive && matchesOTPHash(tokenHash, user.RecoveryToken)
 	case mail.EmailChangeVerification:
-		isValid = isOtpValid(tokenHash, user.EmailChangeTokenCurrent, user.EmailChangeSentAt, config.Mailer.OtpExp) ||
-			isOtpValid(tokenHash, user.EmailChangeTokenNew, user.EmailChangeSentAt, config.Mailer.OtpExp)
+		currentActive := config.Mailer.SecureEmailChangeEnabled && strings.EqualFold(user.GetEmail(), params.Email) &&
+			isActiveOTP(user.EmailChangeTokenCurrent, user.EmailChangeSentAt, config.Mailer.OtpExp)
+		newActive := strings.EqualFold(user.EmailChange, params.Email) &&
+			isActiveOTP(user.EmailChangeTokenNew, user.EmailChangeSentAt, config.Mailer.OtpExp)
+		isActive = currentActive || newActive
+		isValid = (currentActive && matchesOTPHash(tokenHash, user.EmailChangeTokenCurrent)) ||
+			(newActive && matchesOTPHash(tokenHash, user.EmailChangeTokenNew))
 	case phoneChangeVerification, smsVerification:
-		if testOTP, ok := config.Sms.GetTestOTP(params.Phone, time.Now()); ok {
-			if params.Token == testOTP {
-				return user, nil
-			}
-		}
-
-		phone := params.Phone
+		phone := user.GetPhone()
 		sentAt := user.ConfirmationSentAt
 		expectedToken := user.ConfirmationToken
 		if params.Type == phoneChangeVerification {
@@ -766,32 +801,50 @@ func (a *API) verifyUserAndToken(conn *storage.Connection, params *VerifyParams,
 			sentAt = user.PhoneChangeSentAt
 			expectedToken = user.PhoneChangeToken
 		}
+		if phone != params.Phone {
+			return nil, invalidOTP
+		}
+		isActive = isActiveOTP(expectedToken, sentAt, config.Sms.OtpExp)
+		if testOTP, ok := config.Sms.GetTestOTP(phone, time.Now()); ok && otpHashesEqual(params.Token, testOTP) {
+			return user, resetOTPFailures(conn, user)
+		}
 
 		if !config.Hook.SendSMS.Enabled && config.Sms.IsTwilioVerifyProvider() {
-			if err := smsProvider.(*sms_provider.TwilioVerifyProvider).VerifyOTP(phone, params.Token); err != nil {
-				return nil, apierrors.NewForbiddenError(apierrors.ErrorCodeOTPExpired, "Token has expired or is invalid").WithInternalError(err)
+			if !isActive {
+				return nil, invalidOTP
 			}
-			return user, nil
+			smsProvider, err := sms_provider.GetSmsProvider(*config)
+			if err != nil {
+				return nil, apierrors.NewInternalServerError("Unable to get SMS provider").WithInternalError(err)
+			}
+			if err := smsProvider.(*sms_provider.TwilioVerifyProvider).VerifyOTP(phone, params.Token); err != nil {
+				return nil, a.rejectOTP(conn, user, errors.Is(err, sms_provider.ErrTwilioVerifyInvalidOTP), invalidOTP.WithInternalError(err))
+			}
+			return user, resetOTPFailures(conn, user)
 		}
-		isValid = isOtpValid(tokenHash, expectedToken, sentAt, config.Sms.OtpExp)
+		isValid = isActive && matchesOTPHash(tokenHash, expectedToken)
 	}
 
 	if !isValid {
-		return nil, apierrors.NewForbiddenError(apierrors.ErrorCodeOTPExpired, "Token has expired or is invalid").WithInternalMessage("token has expired or is invalid")
+		return nil, a.rejectOTP(conn, user, isActive, invalidOTP)
 	}
-	return user, nil
+	return user, resetOTPFailures(conn, user)
 }
 
-// isOtpValid checks the actual otp sent against the expected otp and ensures that it's within the valid window
-func isOtpValid(actual, expected string, sentAt *time.Time, otpExp uint) bool {
-	if expected == "" || sentAt == nil {
-		return false
-	}
-	return !isOtpExpired(sentAt, otpExp) && ((actual == expected) || ("pkce_"+actual == expected))
+func otpHashesEqual(actual, expected string) bool {
+	return expected != "" && subtle.ConstantTimeCompare([]byte(actual), []byte(expected)) == 1
+}
+
+func matchesOTPHash(actual, expected string) bool {
+	return otpHashesEqual(actual, strings.TrimPrefix(expected, PKCEPrefix))
+}
+
+func isActiveOTP(expected string, sentAt *time.Time, otpExp uint) bool {
+	return len(strings.TrimPrefix(expected, PKCEPrefix)) == crypto.OTPTokenHashLength && !isOtpExpired(sentAt, otpExp)
 }
 
 func isOtpExpired(sentAt *time.Time, otpExp uint) bool {
-	return time.Now().After(sentAt.Add(time.Second * time.Duration(otpExp))) // #nosec G115
+	return sentAt == nil || time.Now().After(sentAt.Add(time.Second*time.Duration(otpExp))) // #nosec G115
 }
 
 // isPhoneOtpVerification checks if the verification came from a phone otp

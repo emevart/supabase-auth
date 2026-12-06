@@ -154,7 +154,7 @@ func (a *API) UserUpdate(w http.ResponseWriter, r *http.Request) error {
 				if len(params.Nonce) == 0 {
 					return apierrors.NewBadRequestError(apierrors.ErrorCodeReauthenticationNeeded, "Password update requires reauthentication")
 				}
-				if err := a.verifyReauthentication(params.Nonce, db, config, user); err != nil {
+				if err := a.verifyReauthentication(params.Nonce, db, user); err != nil {
 					return err
 				}
 			}
