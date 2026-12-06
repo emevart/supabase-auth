@@ -91,26 +91,36 @@ func (y yandexProvider) GetUserData(ctx context.Context, tok *oauth2.Token) (*Us
 
 	data := &UserProvidedData{}
 
-	// Yandex only exposes verified email addresses: the user cannot attach an
-	// unverified address to their Yandex ID account, so we mark everything
-	// returned by the /info endpoint as verified.
+	// Yandex ID API documentation does not promise that returned addresses are
+	// verified, and the /info response has no email_verified flag. Help docs
+	// state that lite registration and adding a backup email require a
+	// confirmation code from email, and that `emails` currently contains only
+	// `default_email`. We therefore treat only `default_email` as verified and
+	// mark any additional entries from `emails` as unverified. When
+	// `default_email` is empty, we also ignore `emails` so accounts without a
+	// primary address follow the no-email path instead of creating an account
+	// from unverified addresses.
+	// Checked 2026-12-07:
+	//   https://yandex.ru/dev/id/doc/ru/user-information
+	//   https://yandex.ru/support/id/ru/authorization/lite.html
+	//   https://yandex.ru/support/id/ru/authorization/email.html
 	if u.DefaultEmail != "" {
 		data.Emails = append(data.Emails, Email{
 			Email:    u.DefaultEmail,
 			Verified: true,
 			Primary:  true,
 		})
-	}
 
-	for _, email := range u.Emails {
-		if email == "" || email == u.DefaultEmail {
-			continue
+		for _, email := range u.Emails {
+			if email == "" || strings.EqualFold(email, u.DefaultEmail) {
+				continue
+			}
+			data.Emails = append(data.Emails, Email{
+				Email:    email,
+				Verified: false,
+				Primary:  false,
+			})
 		}
-		data.Emails = append(data.Emails, Email{
-			Email:    email,
-			Verified: true,
-			Primary:  false,
-		})
 	}
 
 	var avatarURL string
