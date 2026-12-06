@@ -290,6 +290,8 @@ func (ts *AccountLinkingTestSuite) TestLinkingScenarios() {
 		},
 	}
 
+	// With mailer autoconfirm every email counts as verified for linking.
+	require.False(ts.T(), ts.config.Mailer.Autoconfirm, "linking scenarios assume mailer autoconfirm is off")
 	for _, c := range cases {
 		ts.Run(c.desc, func() {
 			emails := append([]provider.Email{c.email}, c.extraEmails...)

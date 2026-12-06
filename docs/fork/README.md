@@ -101,8 +101,10 @@ version output или image layout требуют consumer review до инте�
   подтверждение адресов и не отдаёт флаг `email_verified`, хотя по справке
   лайт-регистрация и запасная почта требуют кода из письма, а массив `emails`
   сейчас содержит только `default_email`. Дополнительные адреса из `emails`
-  помечаются как `Verified: false, Primary: false` (и не участвуют в
-  account linking); если `default_email` пуст, `emails` игнорируются, чтобы
+  помечаются как `Verified: false, Primary: false` и при выключенном
+  `GOTRUE_MAILER_AUTOCONFIRM` (так в SdamEx) не участвуют в account linking:
+  с autoconfirm upstream GoTrue считает подтверждёнными все адреса любого
+  провайдера. Если `default_email` пуст, `emails` игнорируются, чтобы
   профиль без основного адреса не создавал учётную запись по неподтверждённой
   почте. Вопрос о том, может ли неподтверждённый адрес попасть в `default_email`
   (запасная почта, телефонные и старые социальные аккаунты), остаётся открытым

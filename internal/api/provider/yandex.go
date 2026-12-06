@@ -112,7 +112,7 @@ func (y yandexProvider) GetUserData(ctx context.Context, tok *oauth2.Token) (*Us
 		})
 
 		for _, email := range u.Emails {
-			if email == "" || email == u.DefaultEmail {
+			if email == "" || strings.EqualFold(email, u.DefaultEmail) {
 				continue
 			}
 			data.Emails = append(data.Emails, Email{

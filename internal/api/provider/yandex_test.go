@@ -12,13 +12,20 @@ import (
 	"golang.org/x/oauth2"
 )
 
+const (
+	yandexTestClientID    = "yandex-test-client"
+	yandexTestClientKey   = "yandex-test-val"
+	yandexTestRedirectURI = "https://auth.example.com/callback"
+	yandexTestAccess      = "yandex-test-access"
+)
+
 func newTestYandexProvider(t *testing.T, apiBase string) *yandexProvider {
 	t.Helper()
 	p, err := NewYandexProvider(conf.OAuthProviderConfiguration{
 		Enabled:     true,
-		ClientID:    []string{"yandex-test-client"},
-		Secret:      "yandex-test-val",
-		RedirectURI: "https://auth.example.com/callback",
+		ClientID:    []string{yandexTestClientID},
+		Secret:      yandexTestClientKey,
+		RedirectURI: yandexTestRedirectURI,
 	}, "")
 	require.NoError(t, err)
 
@@ -112,7 +119,7 @@ func TestYandexGetUserDataEmails(t *testing.T) {
 			})
 			p := newTestYandexProvider(t, server.URL)
 
-			tok := &oauth2.Token{AccessToken: "yandex-test-access"}
+			tok := &oauth2.Token{AccessToken: yandexTestAccess}
 			data, err := p.GetUserData(context.Background(), tok)
 			require.NoError(t, err)
 			require.NotNil(t, data)
