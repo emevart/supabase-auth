@@ -59,15 +59,9 @@ func (p *SmsParams) Validate(config *conf.GlobalConfiguration) error {
 	return nil
 }
 
-// Otp returns the MagicLink or SmsOtp handler based on the request body params
+// Otp dispatches to email or phone OTP based on the request body.
 func (a *API) Otp(w http.ResponseWriter, r *http.Request) error {
-	params := &OtpParams{
-		CreateUser: true,
-	}
-	if params.Data == nil {
-		params.Data = make(map[string]interface{})
-	}
-
+	params := &OtpParams{CreateUser: true}
 	if err := retrieveRequestParams(r, params); err != nil {
 		return err
 	}
@@ -75,20 +69,10 @@ func (a *API) Otp(w http.ResponseWriter, r *http.Request) error {
 	if err := params.Validate(); err != nil {
 		return err
 	}
-	if params.Data == nil {
-		params.Data = make(map[string]interface{})
-	}
-
-	if ok, err := a.shouldCreateUser(r, params); !ok {
-		return apierrors.NewUnprocessableEntityError(apierrors.ErrorCodeOTPDisabled, "Signups not allowed for otp")
-	} else if err != nil {
-		return err
-	}
-
 	if params.Email != "" {
-		return a.MagicLink(w, r)
+		return a.magicLink(w, r, params.CreateUser)
 	} else if params.Phone != "" {
-		return a.SmsOtp(w, r)
+		return a.smsOtp(w, r, params.CreateUser)
 	}
 
 	return apierrors.NewBadRequestError(apierrors.ErrorCodeValidationFailed, "One of email or phone must be set")
@@ -98,8 +82,8 @@ type SmsOtpResponse struct {
 	MessageID string `json:"message_id,omitempty"`
 }
 
-// SmsOtp sends the user an otp via sms
-func (a *API) SmsOtp(w http.ResponseWriter, r *http.Request) error {
+// smsOtp sends the user an OTP via SMS.
+func (a *API) smsOtp(w http.ResponseWriter, r *http.Request, createUser bool) error {
 	ctx := r.Context()
 	db := a.db.WithContext(ctx)
 	config := a.config
@@ -137,6 +121,11 @@ func (a *API) SmsOtp(w http.ResponseWriter, r *http.Request) error {
 		isNewUser = !user.IsPhoneConfirmed()
 	}
 	if isNewUser {
+		if !createUser {
+			// A login-only OTP must never complete an unfinished signup.
+			return sendJSON(w, http.StatusOK, SmsOtpResponse{})
+		}
+
 		// User either doesn't exist or hasn't completed the signup process.
 		// Sign them up with temporary password.
 		password, err := password.Generate(64, 10, 1, false, true)
@@ -175,7 +164,7 @@ func (a *API) SmsOtp(w http.ResponseWriter, r *http.Request) error {
 				panic(err)
 			}
 			r.Body = io.NopCloser(bytes.NewReader(newBodyContent))
-			return a.SmsOtp(w, r)
+			return a.smsOtp(w, r, createUser)
 		}
 
 		if err := a.Signup(fakeResponse, r); err != nil {
@@ -203,51 +192,11 @@ func (a *API) SmsOtp(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 
+	// A provider message ID would reveal that the phone is registered.
+	if !createUser {
+		messageID = ""
+	}
 	return sendJSON(w, http.StatusOK, SmsOtpResponse{
 		MessageID: messageID,
 	})
-}
-
-func (a *API) shouldCreateUser(r *http.Request, params *OtpParams) (bool, error) {
-	ctx := r.Context()
-	db := a.db.WithContext(ctx)
-
-	if !params.CreateUser {
-		ctx := r.Context()
-		aud := a.requestAud(ctx, r)
-		var err error
-		var user *models.User
-		if params.Email != "" {
-			params.Email, err = a.validateEmail(params.Email)
-			if err != nil {
-				return false, err
-			}
-			user, err = models.FindUserByEmailAndAudience(db, params.Email, aud)
-		} else if params.Phone != "" {
-			params.Phone, err = validatePhone(params.Phone)
-			if err != nil {
-				return false, err
-			}
-			user, err = models.FindUserByPhoneAndAudience(db, params.Phone, aud)
-		}
-
-		if err != nil && models.IsNotFoundError(err) {
-			return false, nil
-		}
-
-		// SdamEx: login-only OTP (create_user=false) must not complete someone
-		// else's unfinished signup. For an unconfirmed user the OTP path re-runs
-		// signup without touching the user and the verified code confirms the
-		// account while the password chosen by whoever created it stays valid.
-		// Answer exactly like for an unknown address so nothing is revealed.
-		if err == nil && user != nil {
-			if params.Email != "" && !user.IsConfirmed() {
-				return false, nil
-			}
-			if params.Email == "" && params.Phone != "" && !user.IsPhoneConfirmed() {
-				return false, nil
-			}
-		}
-	}
-	return true, nil
 }
