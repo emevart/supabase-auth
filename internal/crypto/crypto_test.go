@@ -177,3 +177,9 @@ func TestSecureToken(t *testing.T) {
 	assert.Equal(t, len(SecureAlphanumeric(22)), 22)
 	assert.Equal(t, len(SecureAlphanumeric(7)), 8)
 }
+func TestOTPTokenHashFormat(t *testing.T) {
+	hash := GenerateTokenHash("fixture@example.com", "490862")
+	if len(hash) != 64 {
+		t.Fatalf("expected a 64-character OTP token hash, got %d characters", len(hash))
+	}
+}
