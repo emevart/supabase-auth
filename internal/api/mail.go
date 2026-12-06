@@ -162,6 +162,11 @@ func (a *API) adminGenerateLink(w http.ResponseWriter, r *http.Request) error {
 				if user.IsConfirmed() {
 					return apierrors.NewUnprocessableEntityError(apierrors.ErrorCodeEmailExists, DuplicateEmailMsg)
 				}
+				// SdamEx: clear any password from an earlier unfinished signup so
+				// accepting the invite link cannot leave that password valid.
+				if terr = user.ClearUnconfirmedPassword(tx); terr != nil {
+					return apierrors.NewInternalServerError("Database error updating user").WithInternalError(terr)
+				}
 			} else {
 				createdUser = true
 				user, terr = a.signupNewUser(tx, inviteUser)

@@ -176,6 +176,7 @@ func (a *API) Signup(w http.ResponseWriter, r *http.Request) error {
 	}
 
 	var signupUser *models.User
+	var clearUnconfirmedPassword bool
 	if user == nil {
 		// always call this outside of a database transaction as this method
 		// can be computationally hard and block due to password hashing
@@ -186,6 +187,18 @@ func (a *API) Signup(w http.ResponseWriter, r *http.Request) error {
 		if err := a.triggerBeforeUserCreated(r, db, signupUser); err != nil {
 			return err
 		}
+	} else if params.Provider == "email" && !user.IsConfirmed() && user.HasPassword() {
+		// SdamEx: compare outside the DB transaction (same timing class as
+		// password hashing above). If a different password is submitted for an
+		// unconfirmed account (including via /otp or /magiclink, which generate
+		// a random password and delegate here), clear the stored password in
+		// the transaction below so an earlier signup's password cannot survive
+		// confirmation.
+		matches, err := user.MatchesPassword(ctx, params.Password, config.Security.DBEncryption.DecryptionKeys)
+		if err != nil {
+			return apierrors.NewInternalServerError("Database error verifying password").WithInternalError(err)
+		}
+		clearUnconfirmedPassword = !matches
 	}
 
 	err = db.Transaction(func(tx *storage.Connection) error {
@@ -194,7 +207,14 @@ func (a *API) Signup(w http.ResponseWriter, r *http.Request) error {
 			if (params.Provider == "email" && user.IsConfirmed()) || (params.Provider == "phone" && user.IsPhoneConfirmed()) {
 				return UserExistsError
 			}
-			// do not update the user because we can't be sure of their claimed identity
+			// do not update the user because we can't be sure of their claimed identity,
+			// except clearing a contested password so a prior unfinished signup's
+			// password cannot survive confirmation
+			if clearUnconfirmedPassword {
+				if terr = user.ClearUnconfirmedPassword(tx); terr != nil {
+					return apierrors.NewInternalServerError("Database error updating user").WithInternalError(terr)
+				}
+			}
 		} else {
 			user, terr = a.signupNewUser(tx, signupUser)
 			if terr != nil {

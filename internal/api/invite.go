@@ -68,6 +68,11 @@ func (a *API) Invite(w http.ResponseWriter, r *http.Request) error {
 			if isConfirmed {
 				return apierrors.NewUnprocessableEntityError(apierrors.ErrorCodeEmailExists, DuplicateEmailMsg)
 			}
+			// SdamEx: clear any password from an earlier unfinished signup so
+			// accepting the invite cannot leave that password valid.
+			if err := user.ClearUnconfirmedPassword(tx); err != nil {
+				return apierrors.NewInternalServerError("Database error updating user").WithInternalError(err)
+			}
 		} else {
 			user, err = a.signupNewUser(tx, user)
 			if err != nil {

@@ -469,3 +469,80 @@ func (ts *UserTestSuite) TestAuthenticate() {
 		})
 	}
 }
+
+func (ts *UserTestSuite) TestMatchesAndClearUnconfirmedPassword() {
+	u, err := NewUser("", "unconfirmed-model@example.com", "testing-one", "authenticated", nil)
+	require.NoError(ts.T(), err)
+	require.NoError(ts.T(), ts.db.Create(u))
+
+	origHash := *u.EncryptedPassword
+
+	// Mismatch must return false and not mutate the stored hash (even at MinCost).
+	ok, err := u.MatchesPassword(context.Background(), "testing-two", nil)
+	require.NoError(ts.T(), err)
+	assert.False(ts.T(), ok)
+	require.NotNil(ts.T(), u.EncryptedPassword)
+	assert.Equal(ts.T(), origHash, *u.EncryptedPassword)
+
+	// Match must return true and not mutate the stored hash.
+	ok, err = u.MatchesPassword(context.Background(), "testing-one", nil)
+	require.NoError(ts.T(), err)
+	assert.True(ts.T(), ok)
+	assert.Equal(ts.T(), origHash, *u.EncryptedPassword)
+
+	// DB-encrypted password hash support.
+	require.NoError(ts.T(), u.SetPassword(context.Background(), "testing-enc", true, "k1", "pwFoiPyybQMqNmYVN0gUnpbfpGQV2sDv9vp0ZAxi_Y4"))
+	decMap := map[string]string{"k1": "pwFoiPyybQMqNmYVN0gUnpbfpGQV2sDv9vp0ZAxi_Y4"}
+	ok, err = u.MatchesPassword(context.Background(), "testing-enc", decMap)
+	require.NoError(ts.T(), err)
+	assert.True(ts.T(), ok)
+	ok, err = u.MatchesPassword(context.Background(), "testing-other", decMap)
+	require.NoError(ts.T(), err)
+	assert.False(ts.T(), ok)
+
+	// ClearUnconfirmedPassword clears password for an unconfirmed user.
+	require.NoError(ts.T(), u.ClearUnconfirmedPassword(ts.db))
+	assert.False(ts.T(), u.HasPassword())
+	reloaded, err := FindUserByID(ts.db, u.ID)
+	require.NoError(ts.T(), err)
+	assert.False(ts.T(), reloaded.HasPassword())
+
+	// MatchesPassword on empty/nil password returns false without error.
+	ok, err = reloaded.MatchesPassword(context.Background(), "testing-one", nil)
+	require.NoError(ts.T(), err)
+	assert.False(ts.T(), ok)
+
+	// ClearUnconfirmedPassword must NOT clear password if DB row is already confirmed,
+	// even if the in-memory struct has a stale nil EmailConfirmedAt.
+	u2, err := NewUser("", "confirmed-model@example.com", "testing-keep", "authenticated", nil)
+	require.NoError(ts.T(), err)
+	require.NoError(ts.T(), ts.db.Create(u2))
+	require.NoError(ts.T(), u2.Confirm(ts.db))
+
+	stale := *u2
+	stale.EmailConfirmedAt = nil
+	require.NoError(ts.T(), stale.ClearUnconfirmedPassword(ts.db))
+	assert.True(ts.T(), stale.HasPassword())
+
+	reloaded2, err := FindUserByID(ts.db, u2.ID)
+	require.NoError(ts.T(), err)
+	assert.True(ts.T(), reloaded2.HasPassword())
+
+	// A confirmed phone makes the password a live login credential: it must
+	// survive even when the email is unconfirmed and the in-memory struct has a
+	// stale nil PhoneConfirmedAt.
+	u3, err := NewUser("123456789", "phone-confirmed-model@example.com", "testing-phone", "authenticated", nil)
+	require.NoError(ts.T(), err)
+	require.NoError(ts.T(), ts.db.Create(u3))
+	require.NoError(ts.T(), u3.ConfirmPhone(ts.db))
+	require.False(ts.T(), u3.IsConfirmed())
+
+	stalePhone := *u3
+	stalePhone.PhoneConfirmedAt = nil
+	require.NoError(ts.T(), stalePhone.ClearUnconfirmedPassword(ts.db))
+	assert.True(ts.T(), stalePhone.HasPassword())
+
+	reloaded3, err := FindUserByID(ts.db, u3.ID)
+	require.NoError(ts.T(), err)
+	assert.True(ts.T(), reloaded3.HasPassword())
+}
