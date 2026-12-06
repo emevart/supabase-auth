@@ -455,3 +455,62 @@ func (ts *OtpTestSuite) TestSubsequentOtp() {
 	require.Empty(ts.T(), user.RecoverySentAt)
 	require.Empty(ts.T(), user.EmailConfirmedAt)
 }
+
+// SdamEx: phone variant of the OTP path. /otp with a phone (create_user
+// default) on an existing unconfirmed phone account delegates to /signup with a
+// random password, so the earlier password must be cleared before the SMS code
+// that confirms the phone is sent.
+func (ts *OtpTestSuite) TestPhoneOtpClearsUnconfirmedPassword() {
+	phone := "15555550103"
+	code := "123456"
+	defer enablePhoneTestOTP(ts.Config, map[string]string{phone: code})()
+
+	firstVal := "testing-first"
+
+	postJSON := func(path string, body map[string]interface{}) *httptest.ResponseRecorder {
+		var buf bytes.Buffer
+		require.NoError(ts.T(), json.NewEncoder(&buf).Encode(body))
+		req := httptest.NewRequest(http.MethodPost, path, &buf)
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		ts.API.handler.ServeHTTP(w, req)
+		return w
+	}
+
+	// 1. Unconfirmed phone signup with password A.
+	require.Equal(ts.T(), http.StatusOK, postJSON("/signup", map[string]interface{}{
+		"phone":    phone,
+		"password": firstVal,
+	}).Code)
+
+	// 2. The phone's owner requests an SMS code.
+	require.Equal(ts.T(), http.StatusOK, postJSON("/otp", map[string]interface{}{
+		"phone": phone,
+	}).Code)
+
+	u, err := models.FindUserByPhoneAndAudience(ts.API.db, phone, ts.Config.JWT.Aud)
+	require.NoError(ts.T(), err)
+	require.False(ts.T(), u.IsPhoneConfirmed())
+	assert.False(ts.T(), u.HasPassword(), "phone OTP signup path must clear prior unconfirmed password")
+
+	// 3. The owner confirms the phone with the SMS code.
+	require.Equal(ts.T(), http.StatusOK, postJSON("/verify", map[string]interface{}{
+		"type":  smsVerification,
+		"phone": phone,
+		"token": code,
+	}).Code)
+
+	confirmed, err := models.FindUserByPhoneAndAudience(ts.API.db, phone, ts.Config.JWT.Aud)
+	require.NoError(ts.T(), err)
+	require.True(ts.T(), confirmed.IsPhoneConfirmed())
+
+	// 4. Password A must not open the confirmed account.
+	wLogin := postJSON("/token?grant_type=password", map[string]interface{}{
+		"phone":    phone,
+		"password": firstVal,
+	})
+	assert.Equal(ts.T(), http.StatusBadRequest, wLogin.Code, "prior unconfirmed password must not open confirmed account")
+	errBody := make(map[string]interface{})
+	require.NoError(ts.T(), json.NewDecoder(wLogin.Body).Decode(&errBody))
+	assert.Equal(ts.T(), apierrors.ErrorCodeInvalidCredentials, errBody["error_code"])
+}

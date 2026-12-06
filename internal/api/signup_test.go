@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -278,6 +279,11 @@ func (ts *SignupTestSuite) TestRepeatedUnconfirmedSignupSamePasswordKeepsPasswor
 		"password": inputVal,
 	}).Code)
 
+	first, err := models.FindUserByEmailAndAudience(ts.API.db, email, ts.Config.JWT.Aud)
+	require.NoError(ts.T(), err)
+	require.True(ts.T(), first.HasPassword())
+	storedHash := *first.EncryptedPassword
+
 	require.Equal(ts.T(), http.StatusOK, postJSON("/signup", map[string]interface{}{
 		"email":    email,
 		"password": inputVal,
@@ -286,6 +292,7 @@ func (ts *SignupTestSuite) TestRepeatedUnconfirmedSignupSamePasswordKeepsPasswor
 	u, err := models.FindUserByEmailAndAudience(ts.API.db, email, ts.Config.JWT.Aud)
 	require.NoError(ts.T(), err)
 	require.True(ts.T(), u.HasPassword())
+	assert.Equal(ts.T(), storedHash, *u.EncryptedPassword, "same password must keep the stored hash unchanged")
 
 	wVerify := postJSON("/verify", map[string]interface{}{
 		"type":       mail.EmailOTPVerification,
@@ -339,4 +346,227 @@ func (ts *SignupTestSuite) TestSingleSignupPasswordWorksAfterConfirmation() {
 	tok := make(map[string]interface{})
 	require.NoError(ts.T(), json.NewDecoder(wLogin.Body).Decode(&tok))
 	assert.NotEmpty(ts.T(), tok["access_token"])
+}
+
+// enablePhoneTestOTP turns on phone signups that use fixed test OTPs (no SMS is
+// sent) and returns a function that restores the previous configuration.
+func enablePhoneTestOTP(config *conf.GlobalConfiguration, otps map[string]string) func() {
+	prevPhoneEnabled := config.External.Phone.Enabled
+	prevSms := config.Sms
+
+	config.External.Phone.Enabled = true
+	config.Sms.Autoconfirm = false
+	config.Sms.MaxFrequency = 0
+	config.Sms.TestOTP = otps
+
+	return func() {
+		config.External.Phone.Enabled = prevPhoneEnabled
+		config.Sms = prevSms
+	}
+}
+
+// SdamEx: phone variant of the contested signup. A later phone signup with a
+// different password must clear the earlier password before the SMS code that
+// confirms the phone is sent, so that password cannot open the account.
+func (ts *SignupTestSuite) TestContestedUnconfirmedPhoneSignupClearsPassword() {
+	phone := "15555550101"
+	code := "123456"
+	defer enablePhoneTestOTP(ts.Config, map[string]string{phone: code})()
+
+	firstVal := "testing-first"
+	secondVal := "testing-second"
+
+	postJSON := func(path string, body map[string]interface{}) *httptest.ResponseRecorder {
+		var buf bytes.Buffer
+		require.NoError(ts.T(), json.NewEncoder(&buf).Encode(body))
+		req := httptest.NewRequest(http.MethodPost, path, &buf)
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		ts.API.handler.ServeHTTP(w, req)
+		return w
+	}
+
+	// 1. Phone signup (unconfirmed) with password A.
+	require.Equal(ts.T(), http.StatusOK, postJSON("/signup", map[string]interface{}{
+		"phone":    phone,
+		"password": firstVal,
+	}).Code)
+
+	u1, err := models.FindUserByPhoneAndAudience(ts.API.db, phone, ts.Config.JWT.Aud)
+	require.NoError(ts.T(), err)
+	require.False(ts.T(), u1.IsPhoneConfirmed())
+	require.True(ts.T(), u1.HasPassword())
+
+	// 2. The phone's owner signs up with a different password B.
+	require.Equal(ts.T(), http.StatusOK, postJSON("/signup", map[string]interface{}{
+		"phone":    phone,
+		"password": secondVal,
+	}).Code)
+
+	u2, err := models.FindUserByPhoneAndAudience(ts.API.db, phone, ts.Config.JWT.Aud)
+	require.NoError(ts.T(), err)
+	require.False(ts.T(), u2.IsPhoneConfirmed())
+	assert.False(ts.T(), u2.HasPassword(), "contested phone signup must clear prior unconfirmed password")
+
+	// 3. The owner confirms the phone with the SMS code.
+	require.Equal(ts.T(), http.StatusOK, postJSON("/verify", map[string]interface{}{
+		"type":  smsVerification,
+		"phone": phone,
+		"token": code,
+	}).Code)
+
+	u3, err := models.FindUserByPhoneAndAudience(ts.API.db, phone, ts.Config.JWT.Aud)
+	require.NoError(ts.T(), err)
+	require.True(ts.T(), u3.IsPhoneConfirmed())
+
+	// 4. Password A must not open the confirmed account.
+	wLogin := postJSON("/token?grant_type=password", map[string]interface{}{
+		"phone":    phone,
+		"password": firstVal,
+	})
+	assert.Equal(ts.T(), http.StatusBadRequest, wLogin.Code, "password from unfinished phone signup must not open confirmed account")
+	errBody := make(map[string]interface{})
+	require.NoError(ts.T(), json.NewDecoder(wLogin.Body).Decode(&errBody))
+	assert.Equal(ts.T(), apierrors.ErrorCodeInvalidCredentials, errBody["error_code"])
+}
+
+// SdamEx: a normal single phone signup keeps its password through the SMS
+// confirmation. This is why smsVerify itself must not clear the password.
+func (ts *SignupTestSuite) TestSinglePhoneSignupPasswordWorksAfterConfirmation() {
+	phone := "15555550102"
+	code := "123456"
+	defer enablePhoneTestOTP(ts.Config, map[string]string{phone: code})()
+
+	inputVal := "testing-single"
+
+	postJSON := func(path string, body map[string]interface{}) *httptest.ResponseRecorder {
+		var buf bytes.Buffer
+		require.NoError(ts.T(), json.NewEncoder(&buf).Encode(body))
+		req := httptest.NewRequest(http.MethodPost, path, &buf)
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		ts.API.handler.ServeHTTP(w, req)
+		return w
+	}
+
+	require.Equal(ts.T(), http.StatusOK, postJSON("/signup", map[string]interface{}{
+		"phone":    phone,
+		"password": inputVal,
+	}).Code)
+
+	require.Equal(ts.T(), http.StatusOK, postJSON("/verify", map[string]interface{}{
+		"type":  smsVerification,
+		"phone": phone,
+		"token": code,
+	}).Code)
+
+	wLogin := postJSON("/token?grant_type=password", map[string]interface{}{
+		"phone":    phone,
+		"password": inputVal,
+	})
+	require.Equal(ts.T(), http.StatusOK, wLogin.Code)
+	tok := make(map[string]interface{})
+	require.NoError(ts.T(), json.NewDecoder(wLogin.Body).Decode(&tok))
+	assert.NotEmpty(ts.T(), tok["access_token"])
+}
+
+// SdamEx: /signup against an already confirmed user must not clear or change
+// the stored password; the confirmed owner keeps logging in with it.
+func (ts *SignupTestSuite) TestSignupAgainstConfirmedUserKeepsPassword() {
+	prevFreq := ts.Config.SMTP.MaxFrequency
+	ts.Config.SMTP.MaxFrequency = 0
+	defer func() { ts.Config.SMTP.MaxFrequency = prevFreq }()
+
+	email := "confirmed-owner@example.com"
+	ownerVal := "testing-owner"
+	otherVal := "testing-other"
+
+	postJSON := func(path string, body map[string]interface{}) *httptest.ResponseRecorder {
+		var buf bytes.Buffer
+		require.NoError(ts.T(), json.NewEncoder(&buf).Encode(body))
+		req := httptest.NewRequest(http.MethodPost, path, &buf)
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		ts.API.handler.ServeHTTP(w, req)
+		return w
+	}
+
+	require.Equal(ts.T(), http.StatusOK, postJSON("/signup", map[string]interface{}{
+		"email":    email,
+		"password": ownerVal,
+	}).Code)
+
+	u, err := models.FindUserByEmailAndAudience(ts.API.db, email, ts.Config.JWT.Aud)
+	require.NoError(ts.T(), err)
+	require.Equal(ts.T(), http.StatusOK, postJSON("/verify", map[string]interface{}{
+		"type":       mail.EmailOTPVerification,
+		"token_hash": u.ConfirmationToken,
+	}).Code)
+
+	confirmed, err := models.FindUserByEmailAndAudience(ts.API.db, email, ts.Config.JWT.Aud)
+	require.NoError(ts.T(), err)
+	require.True(ts.T(), confirmed.IsConfirmed())
+	require.True(ts.T(), confirmed.HasPassword())
+	storedHash := *confirmed.EncryptedPassword
+
+	// Someone else signs up with the confirmed address and another password.
+	require.Equal(ts.T(), http.StatusOK, postJSON("/signup", map[string]interface{}{
+		"email":    email,
+		"password": otherVal,
+	}).Code)
+
+	after, err := models.FindUserByEmailAndAudience(ts.API.db, email, ts.Config.JWT.Aud)
+	require.NoError(ts.T(), err)
+	require.True(ts.T(), after.HasPassword(), "signup against a confirmed user must not clear its password")
+	assert.Equal(ts.T(), storedHash, *after.EncryptedPassword)
+
+	wLogin := postJSON("/token?grant_type=password", map[string]interface{}{
+		"email":    email,
+		"password": ownerVal,
+	})
+	require.Equal(ts.T(), http.StatusOK, wLogin.Code)
+}
+
+// SdamEx: a stored hash that cannot be decrypted (for example after its key was
+// rotated out) must not turn a repeated signup into a 500 that reveals the
+// account. It is treated as a different password and cleared.
+func (ts *SignupTestSuite) TestContestedSignupUndecryptablePasswordIsCleared() {
+	prevFreq := ts.Config.SMTP.MaxFrequency
+	ts.Config.SMTP.MaxFrequency = 0
+	defer func() { ts.Config.SMTP.MaxFrequency = prevFreq }()
+
+	email := "undecryptable@example.com"
+	firstVal := "testing-first"
+	secondVal := "testing-second"
+
+	postJSON := func(path string, body map[string]interface{}) *httptest.ResponseRecorder {
+		var buf bytes.Buffer
+		require.NoError(ts.T(), json.NewEncoder(&buf).Encode(body))
+		req := httptest.NewRequest(http.MethodPost, path, &buf)
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		ts.API.handler.ServeHTTP(w, req)
+		return w
+	}
+
+	require.Equal(ts.T(), http.StatusOK, postJSON("/signup", map[string]interface{}{
+		"email":    email,
+		"password": firstVal,
+	}).Code)
+
+	// Re-store the password encrypted under a key id the server no longer has.
+	u, err := models.FindUserByEmailAndAudience(ts.API.db, email, ts.Config.JWT.Aud)
+	require.NoError(ts.T(), err)
+	require.NoError(ts.T(), u.SetPassword(context.Background(), firstVal, true, "rotated-out", "pwFoiPyybQMqNmYVN0gUnpbfpGQV2sDv9vp0ZAxi_Y4"))
+	require.NoError(ts.T(), ts.API.db.UpdateOnly(u, "encrypted_password"))
+
+	w := postJSON("/signup", map[string]interface{}{
+		"email":    email,
+		"password": secondVal,
+	})
+	assert.Equal(ts.T(), http.StatusOK, w.Code, "undecryptable stored password must not fail the signup")
+
+	after, err := models.FindUserByEmailAndAudience(ts.API.db, email, ts.Config.JWT.Aud)
+	require.NoError(ts.T(), err)
+	assert.False(ts.T(), after.HasPassword(), "undecryptable stored password must be cleared")
 }
