@@ -358,6 +358,28 @@ func TestSendEmailSignupBucket(t *testing.T) {
 		require.Len(t, mockMailer.MagicLinkMailCalls, 1)
 	})
 
+	t.Run("signup verification for confirmed user model still charges only signup limiter", func(t *testing.T) {
+		api, mockMailer, sharedLim, signupLim := newTestAPI(mustRate("1/1h"), mustRate("1/1h"), false)
+
+		err := api.sendEmail(newReq("/signup"), nil, newConfirmedUser("confirmed1@example.com"), sendEmailParams{
+			emailActionType: mail.SignupVerification,
+			otp:             "123456",
+		})
+		require.NoError(t, err)
+		require.Equal(t, 1, signupLim.calls)
+		require.Equal(t, 0, sharedLim.calls)
+		require.Len(t, mockMailer.ConfirmationMailCalls, 1)
+
+		err = api.sendEmail(newReq("/signup"), nil, newConfirmedUser("confirmed2@example.com"), sendEmailParams{
+			emailActionType: mail.SignupVerification,
+			otp:             "123456",
+		})
+		require.ErrorIs(t, err, EmailRateLimitExceeded)
+		require.Equal(t, 2, signupLim.calls)
+		require.Equal(t, 0, sharedLim.calls)
+		require.Len(t, mockMailer.ConfirmationMailCalls, 1)
+	})
+
 	t.Run("recovery for confirmed user charges only shared limiter", func(t *testing.T) {
 		api, mockMailer, sharedLim, signupLim := newTestAPI(mustRate("1/1h"), mustRate("1/1h"), false)
 
