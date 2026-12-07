@@ -1,6 +1,6 @@
 # SdamEx fork: checkpoint и контракт потребителя
 
-Обновлено: 2026-12-07 (лимит попыток OTP); checkpoint upstream sync — 2026-09-09.
+Обновлено: 2026-12-07 (лимит попыток OTP, отдельный бакет писем регистрации); checkpoint upstream sync — 2026-09-09.
 
 Этот репозиторий сохраняет upstream [Supabase Auth](../../README.md) и содержит
 downstream patches, нужные SdamEx. Документ описывает проверенное состояние
