@@ -134,29 +134,60 @@ nonce при наличии активного токена, поэтому ср
 ошибки доставки и ограничения отправки могут различаться. При откате на
 версию до A4 возвращается ответ `422 otp_disabled` для пропущенной отправки.
 
-### Отдельный лимит писем подтверждения регистрации
+### Отдельный лимит писем для неподтверждённых адресов
 
 Переменная `GOTRUE_RATE_LIMIT_EMAIL_SIGNUP_SENT` (формат `Rate`: `N` в час или
-`N/<duration>`, без значения по умолчанию) выделяет отдельный бакет для писем
-подтверждения регистрации (`mail.SignupVerification`, отправка через
-`sendConfirmation` из `/signup`, `/resend` с `type=signup`, `/otp` и
-`/magiclink` с `create_user=true` для нового/неподтверждённого пользователя,
-а также OAuth/identity linking при неподтверждённой почте).
+`N/<duration>`, без значения по умолчанию) выделяет отдельный бакет для писем на
+адреса, владение которыми ещё не подтверждено:
+
+- подтверждения регистрации (`mail.SignupVerification`: `/signup`, `/resend` с
+  `type=signup`, `/otp` с `create_user=true` по умолчанию и `/magiclink`, который
+  всегда передаёт `create_user=true` во внутренний обработчик, для нового или
+  неподтверждённого пользователя, а также OAuth callback и ручная привязка OAuth,
+  когда у целевого пользователя ещё нет email, а провайдер отдаёт неподтверждённый
+  email);
+- письма восстановления пароля для неподтверждённых аккаунтов
+  (`mail.RecoveryVerification` при `!u.IsConfirmed()` — `EmailConfirmedAt == nil`).
+  Контракт `/recover` не меняется, отличается только бакет лимита.
 
 - Если переменная не задана или равна `0` (`Events <= 0`), отдельный бакет не
-  создаётся и письма подтверждения используют общий `GOTRUE_RATE_LIMIT_EMAIL_SENT`
+  создаётся и эти письма используют общий `GOTRUE_RATE_LIMIT_EMAIL_SENT`
   (поведение upstream без изменений).
-- Если задано положительное значение, `sendEmail` для `mail.SignupVerification`
-  расходует `EmailSignup` вместо общего `Email` (с тем же условием
-  `!config.Mailer.Autoconfirm`). Письма существующим пользователям (magic link /
-  login OTP, recovery, смена email, reauthentication, уведомления, invite)
-  остаются в общем бакете, поэтому флуд регистрациями не блокирует вход и
-  восстановление доступа.
+- Если задано положительное значение, `sendEmail` для `mail.SignupVerification` и
+  `mail.RecoveryVerification` при `!u.IsConfirmed()` расходует `EmailSignup`
+  вместо общего `Email` (с тем же условием `!config.Mailer.Autoconfirm`). Письма
+  подтверждённым пользователям (magic link / login OTP, recovery подтверждённого
+  аккаунта, смена email, reauthentication, уведомления) и админский `/invite`
+  остаются в общем бакете, поэтому флуд на неподтверждённые адреса не блокирует
+  вход и восстановление доступа подтверждённых пользователей.
 - Счётчик отказов `gotrue_email_rate_limit_counter` помечается атрибутом
   `bucket` (`signup` или `shared`).
 - Явный `GOTRUE_RATE_LIMIT_EMAIL_SENT=0` по-прежнему блокирует отправку любых
-  писем (включая подтверждение регистрации), как в upstream: проверка нулевого
-  общего лимита выполняется до выбора бакета.
+  писем (включая бакет `signup` и режим `Autoconfirm=true`), как в upstream:
+  проверка нулевого общего лимита выполняется до выбора бакета.
+- Оба лимитера (`Email` и `EmailSignup`) создаются при старте процесса и
+  передаются прежним объектом `LimiterOptions` при hot reload, поэтому изменение
+  любого из лимитов требует перезапуска контейнера auth. Проверка нулевого общего
+  лимита (`RateLimitEmailSent.Events == 0`) читает актуальную конфигурацию.
+
+Маршруты при положительных `GOTRUE_RATE_LIMIT_EMAIL_SIGNUP_SENT`,
+`GOTRUE_RATE_LIMIT_EMAIL_SENT` и `Autoconfirm=false` (для запросов, дошедших до
+отправки):
+
+| Запрос | Тип письма | Бакет |
+| --- | --- | --- |
+| `/signup`, новый или неподтверждённый email | `SignupVerification` | `signup` |
+| `/resend`, `type=signup`, неподтверждённый аккаунт | `SignupVerification` | `signup` |
+| `/resend`, `type=email_change`, есть ожидающая смена | `EmailChangeVerification` | `shared` |
+| `/otp` с `create_user=true` (по умолчанию) или `/magiclink`, новый или неподтверждённый email | `SignupVerification` | `signup` |
+| `/otp` с `create_user=false`, неизвестный или неподтверждённый email | Письма нет | — |
+| `/otp` или `/magiclink`, подтверждённый email | `MagicLinkVerification` | `shared` |
+| `/recover`, неизвестный email | Письма нет | — |
+| `/recover`, неподтверждённый аккаунт (`!u.IsConfirmed()`) | `RecoveryVerification` | `signup` |
+| `/recover`, подтверждённый аккаунт (`u.IsConfirmed()`) | `RecoveryVerification` | `shared` |
+| OAuth callback или ручная привязка (нет email у пользователя и неподтверждённый email от провайдера) | `SignupVerification` | `signup` |
+| `/invite`, с правами администратора | `InviteVerification` | `shared` |
+| `/admin/generate_link`, создание или обновление через `/admin/users` | Письма подтверждения нет | — |
 
 ### OAuth и сессии
 
