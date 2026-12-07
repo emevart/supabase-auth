@@ -329,6 +329,7 @@ type GlobalConfiguration struct {
 
 	RateLimitHeader                     string  `split_words:"true"`
 	RateLimitEmailSent                  Rate    `split_words:"true" default:"30"`
+	RateLimitEmailSignupSent            Rate    `split_words:"true"` // fork: separate signup confirmation bucket (0/unset = shared)
 	RateLimitSmsSent                    Rate    `split_words:"true" default:"30"`
 	RateLimitVerify                     float64 `split_words:"true" default:"30"`
 	RateLimitTokenRefresh               float64 `split_words:"true" default:"150"`

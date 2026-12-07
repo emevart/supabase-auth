@@ -60,6 +60,39 @@ func TestGlobal(t *testing.T) {
 	}
 
 	{
+		os.Unsetenv("GOTRUE_RATE_LIMIT_EMAIL_SIGNUP_SENT")
+
+		gc, err := LoadGlobal("")
+		require.NoError(t, err)
+		assert.Equal(t, float64(0), gc.RateLimitEmailSignupSent.Events)
+		assert.Equal(t, time.Duration(0), gc.RateLimitEmailSignupSent.OverTime)
+	}
+
+	{
+		os.Setenv("GOTRUE_RATE_LIMIT_EMAIL_SIGNUP_SENT", "5/1m")
+		t.Cleanup(func() { os.Unsetenv("GOTRUE_RATE_LIMIT_EMAIL_SIGNUP_SENT") })
+
+		gc, err := LoadGlobal("")
+		require.NoError(t, err)
+		assert.Equal(t, float64(5), gc.RateLimitEmailSignupSent.Events)
+		assert.Equal(t, time.Minute, gc.RateLimitEmailSignupSent.OverTime)
+		assert.Equal(t, BurstRateType, gc.RateLimitEmailSignupSent.GetRateType())
+
+		os.Unsetenv("GOTRUE_RATE_LIMIT_EMAIL_SIGNUP_SENT")
+	}
+
+	{
+		os.Setenv("GOTRUE_RATE_LIMIT_EMAIL_SIGNUP_SENT", "0/1h")
+
+		gc, err := LoadGlobal("")
+		require.NoError(t, err)
+		assert.Equal(t, float64(0), gc.RateLimitEmailSignupSent.Events)
+		assert.Equal(t, time.Hour, gc.RateLimitEmailSignupSent.OverTime)
+
+		os.Unsetenv("GOTRUE_RATE_LIMIT_EMAIL_SIGNUP_SENT")
+	}
+
+	{
 		gc, err := LoadGlobal("")
 		require.NoError(t, err)
 		assert.Equal(t, false, gc.Mailer.EmailBackgroundSending)

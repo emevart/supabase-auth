@@ -13,6 +13,7 @@ func TestNewLimiterOptions(t *testing.T) {
 
 	rl := NewLimiterOptions(cfg)
 	assert.NotNil(t, rl.Email)
+	assert.Nil(t, rl.EmailSignup)
 	assert.NotNil(t, rl.Phone)
 	assert.NotNil(t, rl.Signups)
 	assert.NotNil(t, rl.AnonymousSignIns)
@@ -27,4 +28,16 @@ func TestNewLimiterOptions(t *testing.T) {
 	assert.NotNil(t, rl.FactorChallenge)
 	assert.NotNil(t, rl.SSO)
 	assert.NotNil(t, rl.SAMLAssertion)
+
+	// Explicit zero disables the separate signup bucket (falls back to shared).
+	var zeroRate conf.Rate
+	assert.NoError(t, zeroRate.Decode("0/1h"))
+	cfg.RateLimitEmailSignupSent = zeroRate
+	assert.Nil(t, NewLimiterOptions(cfg).EmailSignup)
+
+	// Positive rate enables the separate signup bucket.
+	var signupRate conf.Rate
+	assert.NoError(t, signupRate.Decode("5/1m"))
+	cfg.RateLimitEmailSignupSent = signupRate
+	assert.NotNil(t, NewLimiterOptions(cfg).EmailSignup)
 }

@@ -1,6 +1,6 @@
 # SdamEx fork: checkpoint и контракт потребителя
 
-Обновлено: 2026-12-07 (лимит попыток OTP); checkpoint upstream sync — 2026-09-09.
+Обновлено: 2026-12-07 (лимит попыток OTP, отдельный бакет писем регистрации); checkpoint upstream sync — 2026-09-09.
 
 Этот репозиторий сохраняет upstream [Supabase Auth](../../README.md) и содержит
 downstream patches, нужные SdamEx. Документ описывает проверенное состояние
@@ -43,6 +43,7 @@ merge base (без docs и agent-правил):
   `internal/models/audit_log_entry_vk.go` (сигнал оператору), код ошибки
   `signup_age_restricted` и действие аудита `vk_age_restricted`.
 - Защита OTP и ссылок из писем (A1), описанная ниже.
+- Отдельный бакет лимита отправки писем подтверждения регистрации (`GOTRUE_RATE_LIMIT_EMAIL_SIGNUP_SENT`), описанный ниже.
 
 ## Контракт SdamEx
 
@@ -132,6 +133,103 @@ nonce при наличии активного токена, поэтому ср
 Доставка подтверждённым получателям остаётся синхронной. Время ответа,
 ошибки доставки и ограничения отправки могут различаться. При откате на
 версию до A4 возвращается ответ `422 otp_disabled` для пропущенной отправки.
+
+### Отдельный лимит писем для неподтверждённых адресов
+
+Переменная `GOTRUE_RATE_LIMIT_EMAIL_SIGNUP_SENT` (формат `Rate`: `N` в час или
+`N/<duration>`, без значения по умолчанию) при положительном значении
+(`Events > 0`) выделяет отдельный бакет `EmailSignup` (`bucket="signup"`) ровно
+для двух категорий писем в `sendEmail` (`internal/api/mail.go:804-809`):
+
+- любое письмо типа `mail.SignupVerification`: `/signup`, `/resend` с
+  `type=signup`, `/otp` с `create_user=true` (по умолчанию) и `/magiclink`
+  (всегда передаёт `create_user=true` во внутренний обработчик) для нового или
+  неподтверждённого email; обычный OAuth callback и `/token` с
+  `grant_type=id_token` через `createAccountFromExternalIdentity`
+  (`internal/api/external.go:250,415-440`, `internal/api/token_oidc.go:289`),
+  которые могут отправить `SignupVerification` для нового или уже записанного,
+  но неподтверждённого email от провайдера; ручная привязка OAuth через
+  `linkIdentityToUser` (`internal/api/identity.go:139-151`,
+  `internal/api/external.go:241`, `internal/api/token_oidc.go:287`), когда у
+  целевого аккаунта ещё нет email, а провайдер отдаёт неподтверждённый email;
+- `mail.RecoveryVerification` при `!u.IsConfirmed()` (`EmailConfirmedAt == nil`).
+  Контракт `/recover` не меняется, отличается только бакет лимита.
+
+Все остальные типы писем (`MagicLinkVerification`, `RecoveryVerification` при
+`u.IsConfirmed()`, `EmailChangeVerification`, `ReauthenticationVerification`,
+`InviteVerification`, уведомления) используют общий бакет `Email`
+(`GOTRUE_RATE_LIMIT_EMAIL_SENT`, `bucket="shared"`).
+
+- Если переменная не задана или равна `0` (`Events <= 0`), отдельный бакет не
+  создаётся и все письма используют общий `GOTRUE_RATE_LIMIT_EMAIL_SENT`
+  (поведение upstream без изменений).
+- Если задано положительное значение, `sendEmail` для `mail.SignupVerification` и
+  `mail.RecoveryVerification` при `!u.IsConfirmed()` расходует `EmailSignup`
+  вместо общего `Email` (с тем же условием `!config.Mailer.Autoconfirm`). Это
+  убирает расход общего бакета указанными двумя категориями, но не закрывает все
+  публичные пути в общий бакет (см. ниже).
+- Счётчик отказов `gotrue_email_rate_limit_counter` помечается атрибутом
+  `bucket` (`signup` или `shared`).
+- Явный `GOTRUE_RATE_LIMIT_EMAIL_SENT=0` по-прежнему блокирует отправку любых
+  писем (включая бакет `signup` и режим `Autoconfirm=true`), как в upstream:
+  проверка нулевого общего лимита выполняется до выбора бакета.
+- Оба лимитера (`Email` и `EmailSignup`) создаются при старте процесса и
+  передаются прежним объектом `LimiterOptions` при hot reload, поэтому изменение
+  любого из лимитов требует перезапуска контейнера auth. Проверка нулевого общего
+  лимита (`RateLimitEmailSent.Events == 0`) читает актуальную конфигурацию.
+
+#### Что остаётся в общем бакете без сессии
+
+Следующие публичные маршруты без сессии продолжают расходовать общий бакет
+`Email` (`GOTRUE_RATE_LIMIT_EMAIL_SENT`):
+
+- `/otp` и `/magiclink` для подтверждённого email (`MagicLinkVerification`):
+  адрес должен принадлежать уже существующему подтверждённому аккаунту
+  (`internal/api/magic_link.go:77-88,152`); частота отправки на адрес ограничена
+  по `u.RecoverySentAt` через `SMTP.MaxFrequency` (`GOTRUE_SMTP_MAX_FREQUENCY`,
+  по умолчанию `1m`; `internal/api/mail.go:488`,
+  `internal/conf/configuration.go:468,1136-1137`).
+- `/recover` для подтверждённого аккаунта (`RecoveryVerification` при
+  `u.IsConfirmed()`): адрес должен принадлежать уже существующему
+  подтверждённому аккаунту (`internal/api/recover.go:52-58`,
+  `internal/api/mail.go:806`); частота отправки на аккаунт ограничена тем же
+  полем `u.RecoverySentAt` через `SMTP.MaxFrequency`
+  (`GOTRUE_SMTP_MAX_FREQUENCY`, по умолчанию `1m`; `internal/api/mail.go:403`,
+  `internal/conf/configuration.go:468,1136-1137`).
+- `/resend` с `type=email_change` (`EmailChangeVerification`): требуется
+  существующий аккаунт с непустой ожидающей сменой `EmailChange`
+  (`internal/api/resend.go:81-92,105-109`; подтверждение текущего email не
+  проверяется); ожидающая смена создаётся только через `PUT /user` с сессией
+  (`internal/api/api.go:257-259`, `internal/api/user.go:223-248`) либо админским
+  `/admin/generate_link` (`internal/api/mail.go:258`); частота повторных писем
+  смены email на аккаунт ограничена по `u.EmailChangeSentAt` через
+  `SMTP.MaxFrequency` (`GOTRUE_SMTP_MAX_FREQUENCY`, по умолчанию `1m`;
+  `internal/api/mail.go:529`, `internal/conf/configuration.go:468,1136-1137`).
+
+Каждый из этих путей требует уже существующего аккаунта (а для `/resend` с
+`type=email_change` — ещё и активной ожидающей смены email) и ограничен на
+аккаунт по `SMTP.MaxFrequency`, поэтому одними выдуманными адресами они
+недостижимы.
+
+Маршруты при положительных `GOTRUE_RATE_LIMIT_EMAIL_SIGNUP_SENT`,
+`GOTRUE_RATE_LIMIT_EMAIL_SENT` и `Autoconfirm=false` (для запросов, дошедших до
+отправки):
+
+| Запрос | Тип письма | Бакет |
+| --- | --- | --- |
+| `/signup`, новый или неподтверждённый email | `SignupVerification` | `signup` |
+| `/resend`, `type=signup`, неподтверждённый аккаунт | `SignupVerification` | `signup` |
+| `/resend`, `type=email_change`, есть ожидающая смена | `EmailChangeVerification` | `shared` |
+| `/otp` с `create_user=true` (по умолчанию) или `/magiclink`, новый или неподтверждённый email | `SignupVerification` | `signup` |
+| `/otp` с `create_user=false`, неизвестный или неподтверждённый email | Письма нет | — |
+| `/otp` или `/magiclink`, подтверждённый email | `MagicLinkVerification` | `shared` |
+| `/recover`, неизвестный email | Письма нет | — |
+| `/recover`, неподтверждённый аккаунт (`!u.IsConfirmed()`) | `RecoveryVerification` | `signup` |
+| `/recover`, подтверждённый аккаунт (`u.IsConfirmed()`) | `RecoveryVerification` | `shared` |
+| OAuth callback или `/token` (`grant_type=id_token`) через `createAccountFromExternalIdentity`: новый или уже записанный неподтверждённый email от провайдера (`internal/api/external.go:250,415-440`, `internal/api/token_oidc.go:289`) | `SignupVerification` | `signup` |
+| Ручная привязка OAuth через `linkIdentityToUser`: у целевого аккаунта ещё нет email и провайдер отдаёт неподтверждённый email (`internal/api/identity.go:139-151`, `internal/api/external.go:241`, `internal/api/token_oidc.go:287`) | `SignupVerification` | `signup` |
+| `/invite`, с правами администратора | `InviteVerification` | `shared` |
+| `/admin/generate_link`, создание или обновление через `/admin/users` | Письма подтверждения нет | — |
 
 ### OAuth и сессии
 

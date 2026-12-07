@@ -790,19 +790,32 @@ func (a *API) sendEmail(r *http.Request, tx *storage.Connection, u *models.User,
 		emailRateLimitCounter.Add(
 			ctx,
 			1,
-			metric.WithAttributeSet(attribute.NewSet(attribute.String("path", r.URL.Path))),
+			metric.WithAttributeSet(attribute.NewSet(
+				attribute.String("path", r.URL.Path),
+				attribute.String("bucket", "shared"),
+			)),
 		)
 		return EmailRateLimitExceeded
 	}
 
 	// TODO(km): Deprecate this behaviour - rate limits should still be applied to autoconfirm
 	if !config.Mailer.Autoconfirm {
+		limiter, bucket := a.limiterOpts.Email, "shared"
+		if a.limiterOpts.EmailSignup != nil &&
+			(params.emailActionType == mail.SignupVerification ||
+				(params.emailActionType == mail.RecoveryVerification && !u.IsConfirmed())) {
+			// fork: signup confirmations and unconfirmed-account recoveries take their own bucket (GOTRUE_RATE_LIMIT_EMAIL_SIGNUP_SENT)
+			limiter, bucket = a.limiterOpts.EmailSignup, "signup"
+		}
 		// apply rate limiting before the email is sent out
-		if ok := a.limiterOpts.Email.Allow(); !ok {
+		if ok := limiter.Allow(); !ok {
 			emailRateLimitCounter.Add(
 				ctx,
 				1,
-				metric.WithAttributeSet(attribute.NewSet(attribute.String("path", r.URL.Path))),
+				metric.WithAttributeSet(attribute.NewSet(
+					attribute.String("path", r.URL.Path),
+					attribute.String("bucket", bucket),
+				)),
 			)
 			return EmailRateLimitExceeded
 		}
