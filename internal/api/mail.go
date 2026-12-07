@@ -785,50 +785,37 @@ func (a *API) sendEmail(r *http.Request, tx *storage.Connection, u *models.User,
 		}
 	}
 
-	if params.emailActionType == mail.SignupVerification && a.limiterOpts.EmailSignup != nil {
-		// TODO(km): Deprecate this behaviour - rate limits should still be applied to autoconfirm
-		if !config.Mailer.Autoconfirm {
-			// apply signup confirmation rate limiting before the email is sent out
-			if ok := a.limiterOpts.EmailSignup.Allow(); !ok {
-				emailRateLimitCounter.Add(
-					ctx,
-					1,
-					metric.WithAttributeSet(attribute.NewSet(
-						attribute.String("path", r.URL.Path),
-						attribute.String("bucket", "signup"),
-					)),
-				)
-				return EmailRateLimitExceeded
-			}
+	// if the number of events is set to zero, we immediately apply rate limits.
+	if config.RateLimitEmailSent.Events == 0 {
+		emailRateLimitCounter.Add(
+			ctx,
+			1,
+			metric.WithAttributeSet(attribute.NewSet(
+				attribute.String("path", r.URL.Path),
+				attribute.String("bucket", "shared"),
+			)),
+		)
+		return EmailRateLimitExceeded
+	}
+
+	// TODO(km): Deprecate this behaviour - rate limits should still be applied to autoconfirm
+	if !config.Mailer.Autoconfirm {
+		limiter, bucket := a.limiterOpts.Email, "shared"
+		if params.emailActionType == mail.SignupVerification && a.limiterOpts.EmailSignup != nil {
+			// fork: signup confirmations take their own bucket (GOTRUE_RATE_LIMIT_EMAIL_SIGNUP_SENT)
+			limiter, bucket = a.limiterOpts.EmailSignup, "signup"
 		}
-	} else {
-		// if the number of events is set to zero, we immediately apply rate limits.
-		if config.RateLimitEmailSent.Events == 0 {
+		// apply rate limiting before the email is sent out
+		if ok := limiter.Allow(); !ok {
 			emailRateLimitCounter.Add(
 				ctx,
 				1,
 				metric.WithAttributeSet(attribute.NewSet(
 					attribute.String("path", r.URL.Path),
-					attribute.String("bucket", "shared"),
+					attribute.String("bucket", bucket),
 				)),
 			)
 			return EmailRateLimitExceeded
-		}
-
-		// TODO(km): Deprecate this behaviour - rate limits should still be applied to autoconfirm
-		if !config.Mailer.Autoconfirm {
-			// apply rate limiting before the email is sent out
-			if ok := a.limiterOpts.Email.Allow(); !ok {
-				emailRateLimitCounter.Add(
-					ctx,
-					1,
-					metric.WithAttributeSet(attribute.NewSet(
-						attribute.String("path", r.URL.Path),
-						attribute.String("bucket", "shared"),
-					)),
-				)
-				return EmailRateLimitExceeded
-			}
 		}
 	}
 

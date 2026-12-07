@@ -382,6 +382,18 @@ func TestSendEmailSignupBucket(t *testing.T) {
 		}
 		require.Len(t, mockMailer.ConfirmationMailCalls, 2)
 	})
+
+	t.Run("explicit zero shared limit blocks signup even when separate bucket is set", func(t *testing.T) {
+		api, mockMailer := newTestAPI(mustRate("0"), mustRate("10/1h"), false)
+		require.NotNil(t, api.limiterOpts.EmailSignup)
+
+		err := api.sendEmail(newReq("/signup"), nil, newUser("new@example.com"), sendEmailParams{
+			emailActionType: mail.SignupVerification,
+			otp:             "123456",
+		})
+		require.ErrorIs(t, err, EmailRateLimitExceeded)
+		require.Empty(t, mockMailer.ConfirmationMailCalls)
+	})
 }
 
 func (ts *MailTestSuite) TestSignupEmailRateLimitBucket() {
@@ -466,6 +478,20 @@ func (ts *MailTestSuite) TestSignupEmailRateLimitBucket() {
 		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 
 		w = postJSON("/recover", map[string]any{"email": "confirmed-e@example.com"})
+		requireRateLimited(w)
+	})
+
+	ts.Run("explicit zero shared limit blocks signup even when separate bucket is set", func() {
+		origRate := ts.Config.RateLimitEmailSent
+		defer func() {
+			ts.Config.RateLimitEmailSent = origRate
+		}()
+
+		ts.Config.RateLimitEmailSent = conf.Rate{Events: 0, OverTime: time.Hour}
+		ts.API.limiterOpts.Email = ratelimit.New(ts.Config.RateLimitEmailSent)
+		ts.API.limiterOpts.EmailSignup = ratelimit.NewBurstLimiter(conf.Rate{Events: 10, OverTime: time.Hour})
+
+		w := postJSON("/signup", map[string]any{"email": "signup5@example.com", "password": "password123"})
 		requireRateLimited(w)
 	})
 }
