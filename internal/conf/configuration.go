@@ -327,8 +327,13 @@ type GlobalConfiguration struct {
 	SMTP          SMTPConfiguration
 	AuditLog      AuditLogConfiguration `split_words:"true"`
 
-	RateLimitHeader                     string  `split_words:"true"`
-	RateLimitEmailSent                  Rate    `split_words:"true" default:"30"`
+	RateLimitHeader    string `split_words:"true"`
+	RateLimitEmailSent Rate   `split_words:"true" default:"30"`
+	// RateLimitEmailSignupSent puts signup confirmation emails into a separate
+	// rate-limit bucket (GOTRUE_RATE_LIMIT_EMAIL_SIGNUP_SENT). Unset or zero
+	// (Events <= 0) disables the separate bucket so signup confirmations use the
+	// shared RateLimitEmailSent bucket.
+	RateLimitEmailSignupSent            Rate    `split_words:"true"`
 	RateLimitSmsSent                    Rate    `split_words:"true" default:"30"`
 	RateLimitVerify                     float64 `split_words:"true" default:"30"`
 	RateLimitTokenRefresh               float64 `split_words:"true" default:"150"`

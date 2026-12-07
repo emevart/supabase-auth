@@ -32,8 +32,9 @@ func WithTokenService(service *tokens.Service) Option {
 }
 
 type LimiterOptions struct {
-	Email ratelimit.Limiter
-	Phone ratelimit.Limiter
+	Email       ratelimit.Limiter
+	EmailSignup ratelimit.Limiter
+	Phone       ratelimit.Limiter
 
 	Signups             *limiter.Limiter
 	AnonymousSignIns    *limiter.Limiter
@@ -58,6 +59,9 @@ func NewLimiterOptions(gc *conf.GlobalConfiguration) *LimiterOptions {
 	o := &LimiterOptions{}
 
 	o.Email = ratelimit.New(gc.RateLimitEmailSent)
+	if gc.RateLimitEmailSignupSent.Events > 0 {
+		o.EmailSignup = ratelimit.New(gc.RateLimitEmailSignupSent)
+	}
 	o.Phone = ratelimit.New(gc.RateLimitSmsSent)
 
 	o.AnonymousSignIns = tollbooth.NewLimiter(gc.RateLimitAnonymousUsers/(60*60),

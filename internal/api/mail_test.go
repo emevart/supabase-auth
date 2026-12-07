@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"testing"
+	"time"
 
 	"github.com/gobwas/glob"
 	"github.com/golang-jwt/jwt/v5"
@@ -16,7 +17,11 @@ import (
 	"github.com/supabase/auth/internal/api/apierrors"
 	"github.com/supabase/auth/internal/conf"
 	"github.com/supabase/auth/internal/crypto"
+	mail "github.com/supabase/auth/internal/mailer"
+	"github.com/supabase/auth/internal/mailer/mockclient"
 	"github.com/supabase/auth/internal/models"
+	"github.com/supabase/auth/internal/ratelimit"
+	"github.com/supabase/auth/internal/storage"
 )
 
 type MailTestSuite struct {
@@ -254,4 +259,213 @@ func (ts *MailTestSuite) setURIAllowListMap(uris ...string) {
 		g := glob.MustCompile(uri, '.', '/')
 		ts.Config.URIAllowListMap[uri] = g
 	}
+}
+
+func TestSendEmailSignupBucket(t *testing.T) {
+	mustRate := func(raw string) conf.Rate {
+		t.Helper()
+		var r conf.Rate
+		require.NoError(t, r.Decode(raw))
+		return r
+	}
+
+	newTestAPI := func(sharedRate, signupRate conf.Rate, autoconfirm bool) (*API, *mockclient.MockMailer) {
+		cfg := &conf.GlobalConfiguration{
+			SiteURL:                  "http://localhost:8080",
+			RateLimitEmailSent:       sharedRate,
+			RateLimitEmailSignupSent: signupRate,
+		}
+		cfg.Mailer.Autoconfirm = autoconfirm
+		mockMailer := &mockclient.MockMailer{}
+		api := &API{
+			config:      cfg,
+			mailer:      mockMailer,
+			limiterOpts: NewLimiterOptions(cfg),
+		}
+		return api, mockMailer
+	}
+
+	newReq := func(path string) *http.Request {
+		req := httptest.NewRequest(http.MethodPost, path, nil)
+		extURL, err := url.Parse("http://localhost:9999")
+		require.NoError(t, err)
+		return req.WithContext(withExternalHost(req.Context(), extURL))
+	}
+
+	newUser := func(email string) *models.User {
+		return &models.User{Email: storage.NullString(email)}
+	}
+
+	t.Run("separate bucket limits signups without blocking confirmed-user emails", func(t *testing.T) {
+		api, mockMailer := newTestAPI(mustRate("10/1h"), mustRate("1/1h"), false)
+
+		err := api.sendEmail(newReq("/signup"), nil, newUser("a@example.com"), sendEmailParams{
+			emailActionType: mail.SignupVerification,
+			otp:             "123456",
+		})
+		require.NoError(t, err)
+		require.Len(t, mockMailer.ConfirmationMailCalls, 1)
+
+		err = api.sendEmail(newReq("/signup"), nil, newUser("b@example.com"), sendEmailParams{
+			emailActionType: mail.SignupVerification,
+			otp:             "123456",
+		})
+		require.ErrorIs(t, err, EmailRateLimitExceeded)
+		require.Len(t, mockMailer.ConfirmationMailCalls, 1)
+
+		err = api.sendEmail(newReq("/otp"), nil, newUser("confirmed@example.com"), sendEmailParams{
+			emailActionType: mail.MagicLinkVerification,
+			otp:             "123456",
+		})
+		require.NoError(t, err)
+		require.Len(t, mockMailer.MagicLinkMailCalls, 1)
+
+		err = api.sendEmail(newReq("/recover"), nil, newUser("confirmed@example.com"), sendEmailParams{
+			emailActionType: mail.RecoveryVerification,
+			otp:             "123456",
+		})
+		require.NoError(t, err)
+		require.Len(t, mockMailer.RecoveryMailCalls, 1)
+	})
+
+	t.Run("shared bucket exhausted does not block signup when separate bucket is set", func(t *testing.T) {
+		api, mockMailer := newTestAPI(mustRate("1/1h"), mustRate("1/1h"), false)
+
+		err := api.sendEmail(newReq("/recover"), nil, newUser("confirmed1@example.com"), sendEmailParams{
+			emailActionType: mail.RecoveryVerification,
+			otp:             "123456",
+		})
+		require.NoError(t, err)
+
+		err = api.sendEmail(newReq("/recover"), nil, newUser("confirmed2@example.com"), sendEmailParams{
+			emailActionType: mail.RecoveryVerification,
+			otp:             "123456",
+		})
+		require.ErrorIs(t, err, EmailRateLimitExceeded)
+
+		err = api.sendEmail(newReq("/signup"), nil, newUser("new@example.com"), sendEmailParams{
+			emailActionType: mail.SignupVerification,
+			otp:             "123456",
+		})
+		require.NoError(t, err)
+		require.Len(t, mockMailer.ConfirmationMailCalls, 1)
+	})
+
+	t.Run("separate bucket unset falls back to shared bucket", func(t *testing.T) {
+		api, mockMailer := newTestAPI(mustRate("1/1h"), conf.Rate{}, false)
+		require.Nil(t, api.limiterOpts.EmailSignup)
+
+		err := api.sendEmail(newReq("/signup"), nil, newUser("new@example.com"), sendEmailParams{
+			emailActionType: mail.SignupVerification,
+			otp:             "123456",
+		})
+		require.NoError(t, err)
+		require.Len(t, mockMailer.ConfirmationMailCalls, 1)
+
+		err = api.sendEmail(newReq("/recover"), nil, newUser("confirmed@example.com"), sendEmailParams{
+			emailActionType: mail.RecoveryVerification,
+			otp:             "123456",
+		})
+		require.ErrorIs(t, err, EmailRateLimitExceeded)
+		require.Empty(t, mockMailer.RecoveryMailCalls)
+	})
+
+	t.Run("autoconfirm skips signup bucket like shared bucket", func(t *testing.T) {
+		api, mockMailer := newTestAPI(mustRate("1/1h"), mustRate("1/1h"), true)
+
+		for _, addr := range []string{"a@example.com", "b@example.com"} {
+			err := api.sendEmail(newReq("/signup"), nil, newUser(addr), sendEmailParams{
+				emailActionType: mail.SignupVerification,
+				otp:             "123456",
+			})
+			require.NoError(t, err)
+		}
+		require.Len(t, mockMailer.ConfirmationMailCalls, 2)
+	})
+}
+
+func (ts *MailTestSuite) TestSignupEmailRateLimitBucket() {
+	t := ts.T()
+	origEmail := ts.API.limiterOpts.Email
+	origEmailSignup := ts.API.limiterOpts.EmailSignup
+	t.Cleanup(func() {
+		ts.API.limiterOpts.Email = origEmail
+		ts.API.limiterOpts.EmailSignup = origEmailSignup
+	})
+
+	postJSON := func(path string, body map[string]any) *httptest.ResponseRecorder {
+		var buf bytes.Buffer
+		require.NoError(t, json.NewEncoder(&buf).Encode(body))
+		req := httptest.NewRequest(http.MethodPost, path, &buf)
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		ts.API.handler.ServeHTTP(w, req)
+		return w
+	}
+
+	createConfirmedUser := func(email string) {
+		u, err := models.NewUser("", email, "password123", ts.Config.JWT.Aud, nil)
+		require.NoError(t, err)
+		now := time.Now()
+		u.EmailConfirmedAt = &now
+		require.NoError(t, ts.API.db.Create(u))
+	}
+
+	requireRateLimited := func(w *httptest.ResponseRecorder) {
+		t.Helper()
+		require.Equal(t, http.StatusTooManyRequests, w.Code, w.Body.String())
+		var resp map[string]any
+		require.NoError(t, json.NewDecoder(w.Body).Decode(&resp))
+		require.Equal(t, string(apierrors.ErrorCodeOverEmailSendRateLimit), resp["error_code"])
+	}
+
+	ts.Run("separate bucket blocks second signup but allows confirmed user recovery and magic link", func() {
+		createConfirmedUser("confirmed-a@example.com")
+		createConfirmedUser("confirmed-b@example.com")
+
+		ts.API.limiterOpts.Email = ratelimit.NewBurstLimiter(conf.Rate{Events: 10, OverTime: time.Hour})
+		ts.API.limiterOpts.EmailSignup = ratelimit.NewBurstLimiter(conf.Rate{Events: 1, OverTime: time.Hour})
+
+		w := postJSON("/signup", map[string]any{"email": "signup1@example.com", "password": "password123"})
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+
+		w = postJSON("/signup", map[string]any{"email": "signup2@example.com", "password": "password123"})
+		requireRateLimited(w)
+
+		w = postJSON("/recover", map[string]any{"email": "confirmed-a@example.com"})
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+
+		w = postJSON("/otp", map[string]any{"email": "confirmed-b@example.com", "create_user": false})
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	})
+
+	ts.Run("shared bucket exhausted does not block signup when separate bucket is set", func() {
+		createConfirmedUser("confirmed-c@example.com")
+		createConfirmedUser("confirmed-d@example.com")
+
+		ts.API.limiterOpts.Email = ratelimit.NewBurstLimiter(conf.Rate{Events: 1, OverTime: time.Hour})
+		ts.API.limiterOpts.EmailSignup = ratelimit.NewBurstLimiter(conf.Rate{Events: 1, OverTime: time.Hour})
+
+		w := postJSON("/recover", map[string]any{"email": "confirmed-c@example.com"})
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+
+		w = postJSON("/recover", map[string]any{"email": "confirmed-d@example.com"})
+		requireRateLimited(w)
+
+		w = postJSON("/signup", map[string]any{"email": "signup3@example.com", "password": "password123"})
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	})
+
+	ts.Run("separate bucket unset uses shared bucket so signup blocks recovery", func() {
+		createConfirmedUser("confirmed-e@example.com")
+
+		ts.API.limiterOpts.Email = ratelimit.NewBurstLimiter(conf.Rate{Events: 1, OverTime: time.Hour})
+		ts.API.limiterOpts.EmailSignup = nil
+
+		w := postJSON("/signup", map[string]any{"email": "signup4@example.com", "password": "password123"})
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+
+		w = postJSON("/recover", map[string]any{"email": "confirmed-e@example.com"})
+		requireRateLimited(w)
+	})
 }
