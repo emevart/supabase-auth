@@ -323,6 +323,147 @@ func (ts *ExternalTestSuite) TestSignupExternalVK_LinksToExistingUserWithoutIden
 	ts.Equal(existing.ID, identity.UserID)
 }
 
+// assertVKLinkRefused checks the answer for a verified VK e-mail that already
+// belongs to a confirmed account: no session, no VK identity on that account.
+func (ts *ExternalTestSuite) assertVKLinkRefused(u *url.URL, existing *models.User) {
+	v, err := url.ParseQuery(u.RawQuery)
+	ts.Require().NoError(err)
+	ts.Require().Equal("provider_link_requires_sign_in", v.Get("error_code"))
+	ts.Equal("access_denied", v.Get("error"))
+	ts.NotContains(u.String(), "vk%40example.com")
+	ts.NotContains(u.String(), "vk@example.com")
+	ts.Empty(v.Get("code"))
+	fragment, err := url.ParseQuery(u.Fragment)
+	ts.Require().NoError(err)
+	ts.Empty(fragment.Get("access_token"))
+
+	identities, err := models.FindIdentitiesByUserID(ts.API.db, existing.ID)
+	ts.Require().NoError(err)
+	for _, identity := range identities {
+		ts.NotEqual("vk", identity.Provider)
+	}
+	user, err := models.FindUserByID(ts.API.db, existing.ID)
+	ts.Require().NoError(err)
+	ts.NotEqual("Ivan Testov", user.UserMetaData["full_name"], "profile of the existing account must not change")
+}
+
+func (ts *ExternalTestSuite) TestSignupExternalVK_TrustedNewEmailSignsInAtOnce() {
+	ts.setupVK(true)
+	ts.Config.Mailer.AllowUnverifiedEmailSignIns = false
+	tokenCount, userCount := 0, 0
+	code := "authcode"
+	server := VKTestSignupSetup(ts, &tokenCount, &userCount, code, vkProfile)
+	defer server.Close()
+
+	u := performVKAuthorization(ts, code, vkTestDevice, "")
+	assertAuthorizationSuccess(ts, u, tokenCount, userCount, "vk@example.com", "Ivan Testov", "123", vkTestAvatar)
+
+	user, err := models.FindUserByEmailAndAudience(ts.API.db, "vk@example.com", ts.Config.JWT.Aud)
+	ts.Require().NoError(err)
+	ts.True(user.IsConfirmed())
+	ts.Nil(user.ConfirmationSentAt, "no confirmation letter for a trusted e-mail")
+}
+
+func (ts *ExternalTestSuite) TestSignupExternalVK_ConfirmedAccountIsNotLinkedSilently() {
+	ts.setupVK(true)
+	existing, err := ts.createUser("existing", "vk@example.com", "Existing", "", "")
+	ts.Require().NoError(err)
+	ts.Require().NoError(existing.Confirm(ts.API.db))
+
+	tokenCount, userCount := 0, 0
+	code := "authcode"
+	server := VKTestSignupSetup(ts, &tokenCount, &userCount, code, vkProfile)
+	defer server.Close()
+
+	u := performVKAuthorization(ts, code, vkTestDevice, "")
+	ts.assertVKLinkRefused(u, existing)
+	// unlike the untrusted branch, no account without an e-mail is left behind
+	ts.assertNoVKIdentity()
+}
+
+func (ts *ExternalTestSuite) TestSignupExternalVK_ConfirmedAccountWithoutIdentityIsNotLinkedSilently() {
+	ts.setupVK(true)
+	existing, err := models.NewUser("", "vk@example.com", "test", ts.Config.JWT.Aud, nil)
+	ts.Require().NoError(err)
+	ts.Require().NoError(ts.API.db.Create(existing))
+	ts.Require().NoError(existing.Confirm(ts.API.db))
+
+	tokenCount, userCount := 0, 0
+	code := "authcode"
+	server := VKTestSignupSetup(ts, &tokenCount, &userCount, code, vkProfile)
+	defer server.Close()
+
+	u := performVKAuthorization(ts, code, vkTestDevice, "")
+	ts.assertVKLinkRefused(u, existing)
+	ts.assertNoVKIdentity()
+}
+
+// The untrusted mode left users without an e-mail that hold the vk identity.
+// After the switch they must not become empty accounts with a session.
+func (ts *ExternalTestSuite) TestSignupExternalVK_OrphanFromUntrustedModeIsNotSignedIn() {
+	ts.setupVK(false)
+	ts.Config.Mailer.AllowUnverifiedEmailSignIns = false
+	existing, err := ts.createUser("existing", "vk@example.com", "Existing", "", "")
+	ts.Require().NoError(err)
+	ts.Require().NoError(existing.Confirm(ts.API.db))
+
+	tokenCount, userCount := 0, 0
+	code := "authcode"
+	server := VKTestSignupSetup(ts, &tokenCount, &userCount, code, vkProfile)
+	defer server.Close()
+	performVKAuthorization(ts, code, vkTestDevice, "")
+	orphanIdentity, err := models.FindIdentityByIdAndProvider(ts.API.db, "123", "vk")
+	ts.Require().NoError(err)
+
+	ts.Config.External.VKTrustEmail = true
+	u := performVKAuthorization(ts, code, vkTestDevice, "")
+	ts.assertVKLinkRefused(u, existing)
+	orphan, err := models.FindUserByID(ts.API.db, orphanIdentity.UserID)
+	ts.Require().NoError(err)
+	ts.False(orphan.IsConfirmed())
+}
+
+// The way to connect VK to an existing account: sign in first, then link.
+func (ts *ExternalTestSuite) TestSignupExternalVK_LinkedAfterSignIn() {
+	ts.setupVK(true)
+	ts.Config.Security.ManualLinkingEnabled = true
+	ts.T().Cleanup(func() { ts.Config.Security.ManualLinkingEnabled = false })
+	existing, err := ts.createUser("existing", "vk@example.com", "Existing", "", "")
+	ts.Require().NoError(err)
+	ts.Require().NoError(existing.Confirm(ts.API.db))
+	session, err := models.NewSession(existing.ID, nil)
+	ts.Require().NoError(err)
+	ts.Require().NoError(ts.API.db.Create(session))
+	accessToken, _, err := ts.API.generateAccessToken(httptest.NewRequest(http.MethodPost, "/token?grant_type=password", nil), ts.API.db, existing, &session.ID, models.PasswordGrant)
+	ts.Require().NoError(err)
+
+	tokenCount, userCount := 0, 0
+	code := "authcode"
+	server := VKTestSignupSetup(ts, &tokenCount, &userCount, code, vkProfile)
+	defer server.Close()
+
+	req := httptest.NewRequest(http.MethodGet, "http://localhost/user/identities/authorize?provider=vk", nil)
+	req.Header.Set("Authorization", "Bearer "+accessToken)
+	req.Header.Set("Referer", "https://example.netlify.com/admin")
+	w := httptest.NewRecorder()
+	ts.API.handler.ServeHTTP(w, req)
+	q := url.Values{}
+	q.Set("code", code)
+	q.Set("state", vkStateFromAuthorize(ts, w))
+	q.Set("device_id", vkTestDevice)
+	ts.Require().Equal(http.StatusFound, performVKCallback(ts, q).Code)
+
+	identity, err := models.FindIdentityByIdAndProvider(ts.API.db, "123", "vk")
+	ts.Require().NoError(err)
+	ts.Equal(existing.ID, identity.UserID)
+
+	// from now on VK opens the same account at once
+	u := performVKAuthorization(ts, code, vkTestDevice, "")
+	fragment, err := url.ParseQuery(u.Fragment)
+	ts.Require().NoError(err)
+	ts.NotEmpty(fragment.Get("access_token"))
+}
+
 func (ts *ExternalTestSuite) TestSignupExternalVK_UnconfirmedExistingUserLosesOtherAccess() {
 	ts.setupVK(true)
 	// pre-registered with this email and a password, never confirmed
