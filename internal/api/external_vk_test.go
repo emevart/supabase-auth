@@ -402,6 +402,60 @@ func (ts *ExternalTestSuite) TestSignupExternalVK_ConfirmedAccountWithoutIdentit
 	ts.assertNoVKIdentity()
 }
 
+// a.Provider lowercases the name, so "VK" reaches the same provider: the name
+// kept in the state must not slip past the checks that compare it with "vk".
+func (ts *ExternalTestSuite) TestSignupExternalVK_UppercaseProviderIsNotLinkedSilently() {
+	ts.setupVK(true)
+	existing, err := ts.createUser("existing", "vk@example.com", "Existing", "", "")
+	ts.Require().NoError(err)
+	ts.Require().NoError(existing.Confirm(ts.API.db))
+
+	tokenCount, userCount := 0, 0
+	code := "authcode"
+	server := VKTestSignupSetup(ts, &tokenCount, &userCount, code, vkProfile)
+	defer server.Close()
+
+	req := httptest.NewRequest(http.MethodGet, "http://localhost/authorize?provider=VK", nil)
+	req.Header.Set("Referer", "https://example.netlify.com/admin")
+	w := httptest.NewRecorder()
+	ts.API.handler.ServeHTTP(w, req)
+	wrapped := vkStateFromAuthorize(ts, w)
+	unwrapped, ok := provider.UnwrapVKState(wrapped)
+	ts.Require().True(ok)
+
+	// the query keeps the wrapped state for the exchange, the body wins in FormValue
+	q := url.Values{"code": {code}, "state": {wrapped}, "device_id": {vkTestDevice}}
+	body := url.Values{"state": {unwrapped}}
+	post := httptest.NewRequest(http.MethodPost, "http://localhost/callback?"+q.Encode(), strings.NewReader(body.Encode()))
+	post.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	w = httptest.NewRecorder()
+	ts.API.handler.ServeHTTP(w, post)
+
+	identities, err := models.FindIdentitiesByUserID(ts.API.db, existing.ID)
+	ts.Require().NoError(err)
+	ts.Require().Len(identities, 1)
+	ts.Equal("email", identities[0].Provider)
+	ts.NotContains(w.Header().Get("Location"), "access_token")
+}
+
+func (ts *ExternalTestSuite) TestSignupExternalVK_InvitedAccountNeedsInvite() {
+	ts.setupVK(true)
+	existing, err := ts.createUser("existing", "vk@example.com", "Invited", "", "")
+	ts.Require().NoError(err)
+	now := time.Now()
+	existing.InvitedAt = &now
+	ts.Require().NoError(ts.API.db.UpdateOnly(existing, "invited_at"))
+
+	tokenCount, userCount := 0, 0
+	code := "authcode"
+	server := VKTestSignupSetup(ts, &tokenCount, &userCount, code, vkProfile)
+	defer server.Close()
+
+	u := performVKAuthorization(ts, code, vkTestDevice, "")
+	ts.assertVKLinkRefused(u, existing)
+	ts.assertNoVKIdentity()
+}
+
 // The untrusted mode left users without an e-mail that hold the vk identity.
 // After the switch they must not become empty accounts with a session.
 func (ts *ExternalTestSuite) TestSignupExternalVK_OrphanFromUntrustedModeIsNotSignedIn() {
