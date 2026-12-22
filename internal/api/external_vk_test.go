@@ -74,10 +74,12 @@ func (ts *ExternalTestSuite) setupVK(trustEmail bool) {
 	ts.Config.External.VK.Enabled = true
 	ts.Config.External.VK.EmailOptional = false
 	ts.Config.External.VKTrustEmail = trustEmail
+	ts.Config.External.VKAutoLink = false
 	ts.T().Cleanup(func() {
 		ts.Config.External.VK.Enabled = true
 		ts.Config.External.VK.URL = ""
 		ts.Config.External.VKTrustEmail = false
+		ts.Config.External.VKAutoLink = false
 	})
 }
 
@@ -283,6 +285,7 @@ func (ts *ExternalTestSuite) TestSignupExternalVK_InvalidDeviceIDRejectedBeforeV
 
 func (ts *ExternalTestSuite) TestSignupExternalVK_LinksToExistingUserViaEmailIdentity() {
 	ts.setupVK(true)
+	ts.Config.External.VKAutoLink = true
 	existing, err := ts.createUser("existing", "vk@example.com", "Existing", "", "")
 	ts.Require().NoError(err)
 	ts.Require().NoError(existing.Confirm(ts.API.db))
@@ -304,6 +307,7 @@ func (ts *ExternalTestSuite) TestSignupExternalVK_LinksToExistingUserViaEmailIde
 
 func (ts *ExternalTestSuite) TestSignupExternalVK_LinksToExistingUserWithoutIdentity() {
 	ts.setupVK(true)
+	ts.Config.External.VKAutoLink = true
 	// a user with this email but no identity rows: DetermineAccountLinking
 	// links through similarUsers
 	existing, err := models.NewUser("", "vk@example.com", "test", ts.Config.JWT.Aud, nil)

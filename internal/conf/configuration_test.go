@@ -1334,6 +1334,12 @@ func TestVKProviderEnvironment(t *testing.T) {
 	gc, err = LoadGlobalFromEnv()
 	require.NoError(t, err)
 	require.True(t, gc.External.VKTrustEmail)
+	require.False(t, gc.External.VKAutoLink, "GOTRUE_EXTERNAL_VK_AUTO_LINK defaults to false")
+
+	t.Setenv("GOTRUE_EXTERNAL_VK_AUTO_LINK", "true")
+	gc, err = LoadGlobalFromEnv()
+	require.NoError(t, err)
+	require.True(t, gc.External.VKAutoLink)
 }
 
 func toPtr[T any](v T) *T {
