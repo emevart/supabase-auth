@@ -456,6 +456,24 @@ func (ts *ExternalTestSuite) TestSignupExternalVK_InvitedAccountNeedsInvite() {
 	ts.assertNoVKIdentity()
 }
 
+func (ts *ExternalTestSuite) TestSignupExternalVK_PhoneConfirmedAccountIsNotLinkedSilently() {
+	ts.setupVK(true)
+	existing, err := ts.createUser("existing", "vk@example.com", "Phone owner", "", "")
+	ts.Require().NoError(err)
+	now := time.Now()
+	existing.PhoneConfirmedAt = &now
+	ts.Require().NoError(ts.API.db.UpdateOnly(existing, "phone_confirmed_at"))
+
+	tokenCount, userCount := 0, 0
+	code := "authcode"
+	server := VKTestSignupSetup(ts, &tokenCount, &userCount, code, vkProfile)
+	defer server.Close()
+
+	u := performVKAuthorization(ts, code, vkTestDevice, "")
+	ts.assertVKLinkRefused(u, existing)
+	ts.assertNoVKIdentity()
+}
+
 // The untrusted mode left users without an e-mail that hold the vk identity.
 // After the switch they must not become empty accounts with a session.
 func (ts *ExternalTestSuite) TestSignupExternalVK_OrphanFromUntrustedModeIsNotSignedIn() {

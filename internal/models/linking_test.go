@@ -131,6 +131,45 @@ func (ts *AccountLinkingTestSuite) TestAccountExists() {
 	require.Equal(ts.T(), decision.User.ID, userA.ID)
 }
 
+// A refused VK sign-in used to leave a user without an e-mail whose vk identity
+// still carries the address. It is nobody's account: the owner of the address
+// must reach the real one with any other provider.
+func (ts *AccountLinkingTestSuite) TestVKOrphanDoesNotBlockOtherProviders() {
+	owner, err := NewUser("", "test@example.com", "", "authenticated", nil)
+	require.NoError(ts.T(), err)
+	require.NoError(ts.T(), ts.db.Create(owner))
+	require.NoError(ts.T(), owner.Confirm(ts.db))
+	ownerIdentity, err := NewIdentity(owner, "email", map[string]interface{}{
+		"sub":   owner.ID.String(),
+		"email": "test@example.com",
+	})
+	require.NoError(ts.T(), err)
+	require.NoError(ts.T(), ts.db.Create(ownerIdentity))
+
+	orphan, err := NewUser("", "", "", "authenticated", nil)
+	require.NoError(ts.T(), err)
+	require.NoError(ts.T(), ts.db.Create(orphan))
+	orphanIdentity, err := NewIdentity(orphan, "vk", map[string]interface{}{
+		"sub":   "111",
+		"email": "test@example.com",
+	})
+	require.NoError(ts.T(), err)
+	require.NoError(ts.T(), ts.db.Create(orphanIdentity))
+
+	for _, providerName := range []string{"yandex", "vk"} {
+		decision, err := DetermineAccountLinking(ts.db, ts.config, []provider.Email{
+			{
+				Email:    "test@example.com",
+				Verified: true,
+				Primary:  true,
+			},
+		}, ts.config.JWT.Aud, providerName, "222")
+		require.NoError(ts.T(), err)
+		require.Equal(ts.T(), LinkAccount, decision.Decision, providerName)
+		require.Equal(ts.T(), owner.ID, decision.User.ID, providerName)
+	}
+}
+
 func (ts *AccountLinkingTestSuite) TestLinkingScenarios() {
 	userA, err := NewUser("", "test@example.com", "", "authenticated", nil)
 	require.NoError(ts.T(), err)
