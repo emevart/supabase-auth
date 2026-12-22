@@ -277,7 +277,10 @@ VK ID:
   входит сразу, а к подтверждённому аккаунту той же почты VK сам не привязывается:
   ответ 422 `provider_link_requires_sign_in`, в базу ничего не пишется. Привязка —
   после входа, через `/user/identities/authorize` (нужен
-  `GOTRUE_SECURITY_MANUAL_LINKING_ENABLED=true`). Авто-связку upstream возвращает
+  `GOTRUE_SECURITY_MANUAL_LINKING_ENABLED=true`). Сейчас её не включать:
+  `linkIdentityToUser` не сверяет почту провайдера с почтой аккаунта, и в свой
+  аккаунт можно добавить VK с чужим адресом. Пустые записи VK без почты в поиске
+  аккаунта не участвуют (`isVKOrphan`). Авто-связку upstream возвращает
   `GOTRUE_EXTERNAL_VK_AUTO_LINK=true` (по умолчанию `false`), только после
   подтверждения VK, что `user_info.email` всегда подтверждён (спека, раздел 3.5). При `false` и
   совпадении почты upstream сохраняет пользователя без почты с identity `vk` —
