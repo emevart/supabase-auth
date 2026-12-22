@@ -190,6 +190,16 @@ func (u *User) IsConfirmed() bool {
 	return u.EmailConfirmedAt != nil
 }
 
+// LockUserAndCheckConfirmed (SdamEx fork) locks the user row until the end of
+// the transaction and reports whether its e-mail is confirmed at that moment.
+func LockUserAndCheckConfirmed(tx *storage.Connection, id uuid.UUID) (bool, error) {
+	user := &User{}
+	if err := tx.RawQuery(fmt.Sprintf("SELECT * FROM %q WHERE id = ? LIMIT 1 FOR UPDATE", user.TableName()), id).First(user); err != nil {
+		return false, err
+	}
+	return user.IsConfirmed(), nil
+}
+
 // HasBeenInvited checks if user has been invited
 func (u *User) HasBeenInvited() bool {
 	return u.InvitedAt != nil

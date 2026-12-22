@@ -53,7 +53,9 @@ func (a *API) GetExternalProviderRedirectURL(w http.ResponseWriter, r *http.Requ
 	config := a.config
 
 	query := r.URL.Query()
-	providerType := query.Get("provider")
+	// SdamEx fork: a.Provider lowercases the name, so keep the same form in the
+	// state and in identities. Otherwise provider=VK would miss the "vk" checks.
+	providerType := strings.ToLower(query.Get("provider"))
 	scopes := query.Get("scopes")
 	codeChallenge := query.Get("code_challenge")
 	codeChallengeMethod := query.Get("code_challenge_method")
@@ -326,7 +328,9 @@ func (a *API) createAccountFromExternalIdentity(tx *storage.Connection, r *http.
 	if terr != nil {
 		return 0, nil, terr
 	}
-	if a.vkLinkRequiresSignIn(providerType, decision) {
+	if refuse, terr := a.vkLinkRequiresSignIn(tx, providerType, decision); terr != nil {
+		return 0, nil, terr
+	} else if refuse {
 		// Nothing is written: the transaction rolls back.
 		return 0, nil, apierrors.NewUnprocessableEntityError(apierrors.ErrorCodeProviderLinkRequiresSignIn, "An account with this email already exists. Sign in to it first to connect %v", providerType)
 	}
@@ -469,22 +473,34 @@ func (a *API) createAccountFromExternalIdentity(tx *storage.Connection, r *http.
 // in first and links VK through /user/identities/authorize.
 //
 // An unconfirmed account has no proven owner and is still taken over by the
-// trusted e-mail (RemoveUnconfirmedIdentities). Without VKTrustEmail nothing
-// changes: there is no verified e-mail and upstream never links.
-func (a *API) vkLinkRequiresSignIn(providerType string, decision models.AccountLinkingResult) bool {
-	if providerType != "vk" || a.config.External.VKAutoLink || !decision.CandidateEmail.Verified {
-		return false
+// trusted e-mail (RemoveUnconfirmedIdentities), except an invited one: it may
+// already carry rights and is accepted only with the invite token. Without
+// VKTrustEmail (and autoconfirm) nothing changes: there is no verified e-mail
+// and upstream never links.
+func (a *API) vkLinkRequiresSignIn(tx *storage.Connection, providerType string, decision models.AccountLinkingResult) (bool, error) {
+	trusted := decision.CandidateEmail.Verified || a.config.Mailer.Autoconfirm
+	if !strings.EqualFold(providerType, "vk") || a.config.External.VKAutoLink || !trusted {
+		return false, nil
 	}
 	switch decision.Decision {
 	case models.LinkAccount:
-		return decision.User.IsConfirmed()
+		if decision.User.IsConfirmed() || decision.User.HasBeenInvited() {
+			return true, nil
+		}
+		// The owner may be confirming the account right now: wait for that
+		// transaction and look at the row again.
+		confirmed, terr := models.LockUserAndCheckConfirmed(tx, decision.User.ID)
+		if terr != nil {
+			return false, apierrors.NewInternalServerError("Database error finding user").WithInternalError(terr)
+		}
+		return confirmed, nil
 	case models.AccountExists:
 		// Left by VKTrustEmail=false: the e-mail was taken, so the VK identity
 		// went to a user without an e-mail. Confirming it would open an empty
 		// second account.
-		return decision.User.GetEmail() == "" && !decision.User.IsConfirmed()
+		return decision.User.GetEmail() == "" && !decision.User.IsConfirmed(), nil
 	default:
-		return false
+		return false, nil
 	}
 }
 
