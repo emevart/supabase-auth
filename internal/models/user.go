@@ -190,6 +190,20 @@ func (u *User) IsConfirmed() bool {
 	return u.EmailConfirmedAt != nil
 }
 
+// LockUserIfUnclaimed (SdamEx fork) locks the user row until the end of the
+// transaction and reports whether nobody has proven to own the account at that
+// moment: it is a plain sign-up for this e-mail, not confirmed by e-mail or
+// phone and not created by an invite.
+func LockUserIfUnclaimed(tx *storage.Connection, id uuid.UUID, email string) (bool, error) {
+	user := &User{}
+	// pop does not provide us with a way to execute FOR UPDATE
+	if err := tx.RawQuery(fmt.Sprintf("SELECT id, email, email_confirmed_at, phone_confirmed_at, invited_at FROM %q WHERE id = ? LIMIT 1 FOR UPDATE;", user.TableName()), id).First(user); err != nil {
+		return false, err
+	}
+	return email != "" && strings.EqualFold(user.GetEmail(), email) &&
+		!user.IsConfirmed() && !user.IsPhoneConfirmed() && !user.HasBeenInvited(), nil
+}
+
 // HasBeenInvited checks if user has been invited
 func (u *User) HasBeenInvited() bool {
 	return u.InvitedAt != nil

@@ -27,6 +27,22 @@ func GetAccountLinkingDomain(provider string, ownLinkingDomains []string) string
 	return "default"
 }
 
+// isVKOrphan (SdamEx fork) reports whether a vk identity belongs to a user
+// without an e-mail that nobody ever confirmed. Refused VK sign-ins left such
+// users while VKTrustEmail was off. The identity still carries the address, so
+// counting it would end in MultipleAccounts for every provider, or in signing
+// somebody in to an empty account.
+func isVKOrphan(tx *storage.Connection, identity *Identity) (bool, error) {
+	if identity.Provider != "vk" {
+		return false, nil
+	}
+	user, err := FindUserByID(tx, identity.UserID)
+	if err != nil {
+		return false, err
+	}
+	return user.GetEmail() == "" && !user.IsConfirmed() && !user.IsPhoneConfirmed(), nil
+}
+
 type AccountLinkingDecision = int
 
 const (
@@ -131,6 +147,11 @@ func DetermineAccountLinking(tx *storage.Connection, config *conf.GlobalConfigur
 	// now let's see if there are any existing and similar identities in
 	// the same linking domain
 	for _, identity := range similarIdentities {
+		if orphan, terr := isVKOrphan(tx, identity); terr != nil {
+			return AccountLinkingResult{}, terr
+		} else if orphan {
+			continue
+		}
 		if GetAccountLinkingDomain(identity.Provider, config.Experimental.ProvidersWithOwnLinkingDomain) == candidateLinkingDomain {
 			linkingIdentities = append(linkingIdentities, identity)
 		}

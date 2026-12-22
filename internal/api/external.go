@@ -53,7 +53,9 @@ func (a *API) GetExternalProviderRedirectURL(w http.ResponseWriter, r *http.Requ
 	config := a.config
 
 	query := r.URL.Query()
-	providerType := query.Get("provider")
+	// SdamEx fork: a.Provider lowercases the name, so keep the same form in the
+	// state and in identities. Otherwise provider=VK would miss the "vk" checks.
+	providerType := strings.ToLower(query.Get("provider"))
 	scopes := query.Get("scopes")
 	codeChallenge := query.Get("code_challenge")
 	codeChallengeMethod := query.Get("code_challenge_method")
@@ -326,6 +328,12 @@ func (a *API) createAccountFromExternalIdentity(tx *storage.Connection, r *http.
 	if terr != nil {
 		return 0, nil, terr
 	}
+	if refuse, terr := a.vkLinkRequiresSignIn(tx, providerType, decision); terr != nil {
+		return 0, nil, terr
+	} else if refuse {
+		// Nothing is written: the transaction rolls back.
+		return 0, nil, apierrors.NewUnprocessableEntityError(apierrors.ErrorCodeProviderLinkRequiresSignIn, "An account with this email already exists. Sign in to it first to connect %v", providerType)
+	}
 
 	switch decision.Decision {
 	case models.LinkAccount:
@@ -456,6 +464,42 @@ func (a *API) createAccountFromExternalIdentity(tx *storage.Connection, r *http.
 	}
 
 	return decision.Decision, user, nil
+}
+
+// vkLinkRequiresSignIn (SdamEx fork) reports whether a VK sign-in must be
+// refused because its e-mail leads to somebody's existing account. Upstream
+// links such an identity silently and issues a session, so a single unconfirmed
+// address in a VK profile would open another person's account. The owner signs
+// in first and links VK through /user/identities/authorize.
+//
+// Only an unclaimed sign-up for the same e-mail is still taken over by the
+// trusted e-mail (RemoveUnconfirmedIdentities): nobody has proven to own it.
+// Without VKTrustEmail (and autoconfirm) nothing changes: there is no verified
+// e-mail and upstream never links.
+func (a *API) vkLinkRequiresSignIn(tx *storage.Connection, providerType string, decision models.AccountLinkingResult) (bool, error) {
+	trusted := decision.CandidateEmail.Verified || a.config.Mailer.Autoconfirm
+	if !strings.EqualFold(providerType, "vk") || a.config.External.VKAutoLink || !trusted {
+		return false, nil
+	}
+	switch decision.Decision {
+	case models.LinkAccount:
+		// The owner may be confirming the account right now: the lock waits for
+		// that transaction and the row is judged as it is afterwards.
+		unclaimed, terr := models.LockUserIfUnclaimed(tx, decision.User.ID, decision.CandidateEmail.Email)
+		if terr != nil {
+			return false, apierrors.NewInternalServerError("Database error finding user").WithInternalError(terr)
+		}
+		return !unclaimed, nil
+	case models.MultipleAccounts:
+		return true, nil
+	case models.AccountExists:
+		// Left by VKTrustEmail=false: the e-mail was taken, so the VK identity
+		// went to a user without an e-mail. Confirming it would open an empty
+		// second account.
+		return decision.User.GetEmail() == "" && !decision.User.IsConfirmed() && !decision.User.IsPhoneConfirmed(), nil
+	default:
+		return false, nil
+	}
 }
 
 func (a *API) processInvite(r *http.Request, tx *storage.Connection, userData *provider.UserProvidedData, inviteToken, providerType string) (*models.User, error) {
@@ -743,6 +787,8 @@ func getErrorQueryString(err error, errorID string, log logrus.FieldLogger, q ur
 		} else if e.ErrorCode == apierrors.ErrorCodeUserBanned {
 			q.Set("error", "access_denied")
 		} else if e.ErrorCode == apierrors.ErrorCodeProviderEmailNeedsVerification {
+			q.Set("error", "access_denied")
+		} else if e.ErrorCode == apierrors.ErrorCodeProviderLinkRequiresSignIn {
 			q.Set("error", "access_denied")
 		} else if str, ok := oauthErrorMap[e.HTTPStatus]; ok {
 			q.Set("error", str)

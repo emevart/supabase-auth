@@ -273,9 +273,16 @@ VK ID:
   `bad_oauth_callback` до запроса в VK; в обмен уходят `code_verifier`,
   `device_id`, `state`, `service_token`; `ip` не передаётся; `state` в ответе
   VK, если он есть, должен совпасть с отправленным.
-- Почта: `Verified` = `GOTRUE_EXTERNAL_VK_TRUST_EMAIL`. `true` включает авто-связку
-  с существующим аккаунтом той же почты; включать только после подтверждения VK,
-  что `user_info.email` всегда подтверждён (спека, раздел 3.5). При `false` и
+- Почта: `Verified` = `GOTRUE_EXTERNAL_VK_TRUST_EMAIL`. При `true` новый человек
+  входит сразу, а к подтверждённому аккаунту той же почты VK сам не привязывается:
+  ответ 422 `provider_link_requires_sign_in`, в базу ничего не пишется. Привязка —
+  после входа, через `/user/identities/authorize` (нужен
+  `GOTRUE_SECURITY_MANUAL_LINKING_ENABLED=true`). Сейчас её не включать:
+  `linkIdentityToUser` не сверяет почту провайдера с почтой аккаунта, и в свой
+  аккаунт можно добавить VK с чужим адресом. Пустые записи VK без почты в поиске
+  аккаунта не участвуют (`isVKOrphan`). Авто-связку upstream возвращает
+  `GOTRUE_EXTERNAL_VK_AUTO_LINK=true` (по умолчанию `false`), только после
+  подтверждения VK, что `user_info.email` всегда подтверждён (спека, раздел 3.5). При `false` и
   совпадении почты upstream сохраняет пользователя без почты с identity `vk` —
   перед переключением на `true` таких пользователей чистят.
 - `user_id` VK (число или строка из цифр) — subject identity, сверяется с

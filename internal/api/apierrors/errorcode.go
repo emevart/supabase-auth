@@ -29,6 +29,7 @@ const (
 	ErrorCodeSignupDisabled                    ErrorCode = "signup_disabled"
 	ErrorCodeUserBanned                        ErrorCode = "user_banned"
 	ErrorCodeProviderEmailNeedsVerification    ErrorCode = "provider_email_needs_verification"
+	ErrorCodeProviderLinkRequiresSignIn        ErrorCode = "provider_link_requires_sign_in" // SdamEx fork
 	ErrorCodeInviteNotFound                    ErrorCode = "invite_not_found"
 	ErrorCodeBadOAuthState                     ErrorCode = "bad_oauth_state"
 	ErrorCodeBadOAuthCallback                  ErrorCode = "bad_oauth_callback"
