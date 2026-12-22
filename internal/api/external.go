@@ -472,11 +472,10 @@ func (a *API) createAccountFromExternalIdentity(tx *storage.Connection, r *http.
 // address in a VK profile would open another person's account. The owner signs
 // in first and links VK through /user/identities/authorize.
 //
-// An unconfirmed account has no proven owner and is still taken over by the
-// trusted e-mail (RemoveUnconfirmedIdentities), except an invited one: it may
-// already carry rights and is accepted only with the invite token. Without
-// VKTrustEmail (and autoconfirm) nothing changes: there is no verified e-mail
-// and upstream never links.
+// Only an unclaimed sign-up for the same e-mail is still taken over by the
+// trusted e-mail (RemoveUnconfirmedIdentities): nobody has proven to own it.
+// Without VKTrustEmail (and autoconfirm) nothing changes: there is no verified
+// e-mail and upstream never links.
 func (a *API) vkLinkRequiresSignIn(tx *storage.Connection, providerType string, decision models.AccountLinkingResult) (bool, error) {
 	trusted := decision.CandidateEmail.Verified || a.config.Mailer.Autoconfirm
 	if !strings.EqualFold(providerType, "vk") || a.config.External.VKAutoLink || !trusted {
@@ -484,21 +483,20 @@ func (a *API) vkLinkRequiresSignIn(tx *storage.Connection, providerType string, 
 	}
 	switch decision.Decision {
 	case models.LinkAccount:
-		if decision.User.IsConfirmed() || decision.User.HasBeenInvited() {
-			return true, nil
-		}
-		// The owner may be confirming the account right now: wait for that
-		// transaction and look at the row again.
-		confirmed, terr := models.LockUserAndCheckConfirmed(tx, decision.User.ID)
+		// The owner may be confirming the account right now: the lock waits for
+		// that transaction and the row is judged as it is afterwards.
+		unclaimed, terr := models.LockUserIfUnclaimed(tx, decision.User.ID, decision.CandidateEmail.Email)
 		if terr != nil {
 			return false, apierrors.NewInternalServerError("Database error finding user").WithInternalError(terr)
 		}
-		return confirmed, nil
+		return !unclaimed, nil
+	case models.MultipleAccounts:
+		return true, nil
 	case models.AccountExists:
 		// Left by VKTrustEmail=false: the e-mail was taken, so the VK identity
 		// went to a user without an e-mail. Confirming it would open an empty
 		// second account.
-		return decision.User.GetEmail() == "" && !decision.User.IsConfirmed(), nil
+		return decision.User.GetEmail() == "" && !decision.User.IsConfirmed() && !decision.User.IsPhoneConfirmed(), nil
 	default:
 		return false, nil
 	}
