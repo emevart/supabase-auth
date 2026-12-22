@@ -194,7 +194,8 @@ func (u *User) IsConfirmed() bool {
 // the transaction and reports whether its e-mail is confirmed at that moment.
 func LockUserAndCheckConfirmed(tx *storage.Connection, id uuid.UUID) (bool, error) {
 	user := &User{}
-	if err := tx.RawQuery(fmt.Sprintf("SELECT * FROM %q WHERE id = ? LIMIT 1 FOR UPDATE", user.TableName()), id).First(user); err != nil {
+	// pop does not provide us with a way to execute FOR UPDATE
+	if err := tx.RawQuery(fmt.Sprintf("SELECT id, email_confirmed_at FROM %q WHERE id = ? LIMIT 1 FOR UPDATE;", user.TableName()), id).First(user); err != nil {
 		return false, err
 	}
 	return user.IsConfirmed(), nil
